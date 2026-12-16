@@ -159,6 +159,217 @@ def get_active_reminder_users() -> list[dict]:
     rows = [dict(r) for r in cur.fetchall()]
     conn.close()
     return rows
+    GRADES = ["8 класс", "9 класс", "10 класс", "11 класс"]
+
+SUBJECTS = {
+    "math": "Математика",
+    "russian": "Русский язык",
+    "physics": "Физика",
+    "cs": "Информатика",
+}
+
+PRESET_TOPICS = {
+    "math": [
+        "Линейные и квадратные уравнения",
+        "Функции и графики",
+        "Геометрия: треугольники и четырёхугольники",
+        "Производная и начала анализа",
+    ],
+    "russian": [
+        "Пунктуация: однородные и обособленные члены",
+        "Причастные и деепричастные обороты",
+        "Сложносочинённые и сложноподчинённые предложения",
+        "Орфография: корни, приставки, Н и НН",
+    ],
+    "physics": [
+        "Механика: движение, силы, законы Ньютона",
+        "Молекулярная физика и термодинамика",
+        "Электродинамика и цепи постоянного тока",
+        "Оптика и ядерная / термоядерная физика",
+    ],
+    "cs": [
+        "Системы счисления и логика",
+        "Алгоритмы и исполнители",
+        "Программирование на Python",
+        "Таблицы, базы данных и сети",
+    ],
+}
+
+
+def ensure_study_columns(db_path: str) -> None:
+    conn = sqlite3.connect(db_path)
+    cur = conn.cursor()
+    cur.execute("PRAGMA table_info(users)")
+    existing = {row[1] for row in cur.fetchall()}
+    migrations = {
+        "grade": "ALTER TABLE users ADD COLUMN grade TEXT DEFAULT '8 класс'",
+        "subject": "ALTER TABLE users ADD COLUMN subject TEXT DEFAULT 'Математика'",
+        "topic": "ALTER TABLE users ADD COLUMN topic TEXT DEFAULT 'Общая тема'",
+        "mode": "ALTER TABLE users ADD COLUMN mode TEXT DEFAULT 'explain'",
+        "waiting_custom_topic": "ALTER TABLE users ADD COLUMN waiting_custom_topic INTEGER DEFAULT 0",
+        "last_task": "ALTER TABLE users ADD COLUMN last_task TEXT DEFAULT ''",
+    }
+    for col, sql in migrations.items():
+        if col not in existing:
+            cur.execute(sql)
+    conn.commit()
+    conn.close()
+
+
+def get_study_profile(db_path: str, user_id: int) -> dict:
+    conn = sqlite3.connect(db_path)
+    conn.row_factory = sqlite3.Row
+    cur = conn.cursor()
+    cur.execute(
+        "SELECT grade, subject, topic, mode, waiting_custom_topic, last_task FROM users WHERE user_id = ?",
+        (user_id,),
+    )
+    row = cur.fetchone()
+    conn.close()
+    if not row:
+        return {
+            "grade": "8 класс",
+            "subject": "Математика",
+            "topic": "Общая тема",
+            "mode": "explain",
+            "waiting_custom_topic": 0,
+            "last_task": "",
+        }
+    return dict(row)
+
+
+def update_study_profile(db_path: str, user_id: int, **fields) -> None:
+    if not fields:
+        return
+    allowed = {"grade", "subject", "topic", "mode", "waiting_custom_topic", "last_task"}
+    clean = {k: v for k, v in fields.items() if k in allowed}
+    if not clean:
+        return
+    assignments = ", ".join(f"{k} = ?" for k in clean)
+    values = list(clean.values()) + [user_id]
+    conn = sqlite3.connect(db_path)
+    cur = conn.cursor()
+    cur.execute(f"UPDATE users SET {assignments} WHERE user_id = ?", values)
+    conn.commit()
+    conn.close()
+
+
+def grades_keyboard() -> InlineKeyboardMarkup:
+    rows = [
+        [InlineKeyboardButton(text=g, callback_data=f"pick_grade:{g}")]
+        for g in GRADES
+    ]
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def subjects_keyboard(grade: str) -> InlineKeyboardMarkup:
+    rows = [
+        [
+            InlineKeyboardButton(
+                text=name,
+                callback_data=f"pick_subj:{grade}:{code}",
+            )
+        ]
+        for code, name in SUBJECTS.items()
+    ]
+    rows.append([InlineKeyboardButton(text="⬅️ Назад к классам", callback_data="back_grades")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def topics_keyboard(grade: str, subj_code: str) -> InlineKeyboardMarkup:
+    topics = PRESET_TOPICS.get(subj_code, [])
+    rows = [
+        [
+            InlineKeyboardButton(
+                text=t[:60],
+                callback_data=f"pick_topic:{subj_code}:{idx}",
+            )
+        ]
+        for idx, t in enumerate(topics)
+    ]
+    rows.append(
+        [
+            InlineKeyboardButton(
+                text="✍️ Ввести свою тему текстом",
+                callback_data=f"custom_topic:{subj_code}",
+            )
+        ]
+    )
+    rows.append(
+        [
+            InlineKeyboardButton(
+                text="⬅️ Назад к предметам",
+                callback_data=f"pick_grade:{grade}",
+            )
+        ]
+    )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def mode_keyboard(mode: str) -> InlineKeyboardMarkup:
+    exp_label = "✅ 📖 Объяснение" if mode == "explain" else "📖 Объяснение"
+    prac_label = "✅ ✍️ Практика" if mode == "practice" else "✍️ Практика"
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text=exp_label, callback_data="set_mode:explain"),
+                InlineKeyboardButton(text=prac_label, callback_data="set_mode:practice"),
+            ],
+            [InlineKeyboardButton(text="🎯 Новое задание", callback_data="gen_task")],
+            [InlineKeyboardButton(text="📚 Сменить класс / предмет / тему", callback_data="back_grades")],
+        ]
+    )
+
+
+async def generate_topic_task(profile: dict) -> str:
+    system_prompt = (
+        f"Ты репетитор для ученика ({profile['grade']}). "
+        f"Предмет: {profile['subject']}. Тема: {profile['topic']}. "
+        "Составь одно чёткое учебное задание по этой теме, подходящее по уровню класса. "
+        "Не пиши сразу готовый ответ в начале — дай условие и короткую подсказку, куда смотреть."
+    )
+    prompt = (
+        f"Сгенерируй одно задание по предмету «{profile['subject']}», "
+        f"класс: {profile['grade']}, тема: «{profile['topic']}»."
+    )
+    return await ask_gemini(prompt=prompt, system_prompt=system_prompt)
+
+
+async def handle_study_text_message(db_path: str, user_id: int, text: str) -> tuple[str, InlineKeyboardMarkup]:
+    profile = get_study_profile(db_path, user_id)
+
+    if profile.get("waiting_custom_topic"):
+        topic_clean = text.strip()[:120] or "Своя тема"
+        update_study_profile(db_path, user_id, topic=topic_clean, waiting_custom_topic=0)
+        profile = get_study_profile(db_path, user_id)
+        reply = (
+            f"Тема сохранена:\n"
+            f"• Класс: {profile['grade']}\n"
+            f"• Предмет: {profile['subject']}\n"
+            f"• Тема: {profile['topic']}\n\n"
+            "Напиши вопрос для объяснения или нажми «🎯 Новое задание»."
+        )
+        return reply, mode_keyboard(profile["mode"])
+
+    if profile["mode"] == "explain":
+        system_prompt = (
+            f"Ты понятный и бережный репетитор. Уровень: {profile['grade']}, "
+            f"предмет: {profile['subject']}, выбранная тема: {profile['topic']}. "
+            "Объясняй по шагам, простым языком, с наглядным примером и без лишней воды."
+        )
+        answer = await ask_gemini(prompt=text, system_prompt=system_prompt)
+        return answer, mode_keyboard("explain")
+
+    # Режим практики: проверяем ответ ученика на последнее задание
+    last_task = profile.get("last_task") or f"Задание по теме «{profile['topic']}»"
+    system_prompt = (
+        f"Ты репетитор ({profile['grade']}, {profile['subject']}, тема: {profile['topic']}). "
+        "Проверь ответ ученика на задание: скажи, что верно, где ошибка (если есть), "
+        "разбери по шагам и предложи следующий шаг."
+    )
+    prompt = f"Задание:\n{last_task}\n\nОтвет ученика:\n{text}"
+    feedback = await ask_gemini(prompt=prompt, system_prompt=system_prompt)
+    return feedback, mode_keyboard("practice")
 async def ask_gemini(prompt: str, system_prompt: str = "") -> str:
     if not GEMINI_API_KEY:
         return "Ошибка: не задан GEMINI_API_KEY"
