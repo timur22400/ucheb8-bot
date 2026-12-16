@@ -898,17 +898,26 @@ async def handle_text_answer(message: Message) -> None:
 # ФОНОВЫЙ ЦИКЛ НАПОМИНАНИЙ И ОСНОВНОЙ ЗАПУСК
 # ============================================================================== 
 async def reminder_loop(bot: Bot) -> None:
+    nsk_tz = ZoneInfo("Asia/Novosibirsk")
+    last_sent_date = None
+
     while True:
-        await asyncio.sleep(3600)
-        for u in get_active_reminder_users():
-            try:
-                task = get_task_for_index(u["task_index"])
-                await bot.send_message(
-                    u["user_id"],
-                    f"Напоминание по учёбе: загляни в задание #{task['id']} («{task['topic']}»), когда будет удобно.",
-                )
-            except Exception:
-                pass
+        now_nsk = datetime.now(nsk_tz)
+        today_str = now_nsk.strftime("%Y-%m-%d")
+
+        if now_nsk.hour == 21 and now_nsk.minute == 0 and last_sent_date != today_str:
+            last_sent_date = today_str
+            for u in get_active_reminder_users():
+                try:
+                    task = get_task_for_index(u["task_index"])
+                    await bot.send_message(
+                        u["user_id"],
+                        f"Напоминание по учёбе: загляни в задание #{task['id']} («{task['topic']}»), когда будет удобно.",
+                    )
+                except Exception:
+                    pass
+
+        await asyncio.sleep(20)
 
 async def main() -> None:
     init_db(DB_PATH)
