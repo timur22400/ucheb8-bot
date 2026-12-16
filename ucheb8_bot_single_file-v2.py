@@ -167,7 +167,7 @@ async def evaluate_answer(task: dict, user_answer: str) -> str:
     if not clean_ans:
         return "Напиши ответ текстом или отправь рисунок/решение с холста, чтобы я мог его проверить."
 
-     if GEMINI_API_KEY:
+    if GEMINI_API_KEY:
         try:
             prompt = (
                 "Ты бережный и понятный репетитор для ученика 8 класса. "
