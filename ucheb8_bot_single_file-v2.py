@@ -460,6 +460,7 @@ def main_reply_keyboard() -> ReplyKeyboardMarkup:
         keyboard=[
             [
                 KeyboardButton(text="✏️ Открыть холст", web_app=WebAppInfo(url=CANVAS_WEBAPP_URL)),
+                KeyboardButton(text="📚 Учебный центр", web_app=WebAppInfo(url=build_study_webapp_url())),
                 KeyboardButton(text="📘 Текущее задание"),
             ],
             [
@@ -688,6 +689,118 @@ CANVAS_HTML = """<!DOCTYPE html>
 # ============================================================================== 
 # HTTP-СЕРВЕР AIOHTTP (ОТДАЁТ ХОЛСТ /canvas_app.html И ЗДОРОВЬЕ /health)
 # ============================================================================== 
+STUDY_HTML = """<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Учебный центр</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <style>
+    body { font-family: -apple-system, sans-serif; padding: 16px; background: var(--tg-theme-bg-color, #18222d); color: var(--tg-theme-text-color, #fff); }
+    h2 { margin-top: 0; font-size: 20px; }
+    label { display: block; margin: 12px 0 6px; font-weight: 600; font-size: 14px; }
+    select, input, button { width: 100%; padding: 12px; border-radius: 10px; border: 1px solid #3a4a5a; font-size: 15px; box-sizing: border-box; }
+    select, input { background: var(--tg-theme-secondary-bg-color, #24303f); color: inherit; }
+    .row { display: flex; gap: 8px; }
+    .mode-btn { flex: 1; background: #24303f; color: inherit; cursor: pointer; }
+    .mode-btn.active { background: #2ea6ff; color: #fff; border-color: #2ea6ff; font-weight: 600; }
+    .submit-btn { margin-top: 18px; background: #2ea6ff; color: #fff; border: none; font-weight: 700; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <h2>📚 Учебный центр</h2>
+  <label>Класс</label>
+  <select id="grade">
+    <option value="8 класс">8 класс</option>
+    <option value="9 класс">9 класс</option>
+    <option value="10 класс">10 класс</option>
+    <option value="11 класс">11 класс</option>
+  </select>
+
+  <label>Предмет</label>
+  <select id="subject">
+    <option value="Математика">Математика</option>
+    <option value="Русский язык">Русский язык</option>
+    <option value="Физика">Физика</option>
+    <option value="Информатика">Информатика</option>
+  </select>
+
+  <label>Тема (или напиши свою)</label>
+  <input id="topic" type="text" placeholder="Например: Квадратные уравнения" />
+
+  <label>Режим работы</label>
+  <div class="row">
+    <button type="button" id="m-explain" class="mode-btn active" onclick="setMode('explain')">📖 Объяснение</button>
+    <button type="button" id="m-practice" class="mode-btn" onclick="setMode('practice')">✍️ Практика</button>
+  </div>
+
+  <button type="button" class="submit-btn" onclick="sendChoice()">Сохранить и начать</button>
+
+  <script>
+    const tg = window.Telegram.WebApp;
+    tg.ready();
+    tg.expand();
+    let mode = "explain";
+    function setMode(m) {
+      mode = m;
+      document.getElementById("m-explain").classList.toggle("active", m === "explain");
+      document.getElementById("m-practice").classList.toggle("active", m === "practice");
+    }
+    function sendChoice() {
+      const payload = {
+        app: "study",
+        grade: document.getElementById("grade").value,
+        subject: document.getElementById("subject").value,
+        topic: document.getElementById("topic").value.trim() || "Общая тема",
+        mode: mode
+      };
+      tg.sendData(JSON.stringify(payload));
+      tg.close();
+    }
+  </script>
+</body>
+</html>"""
+
+
+async def handle_study(request: web.Request) -> web.Response:
+    return web.Response(text=STUDY_HTML, content_type="text/html", charset="utf-8")
+
+
+def build_study_webapp_url() -> str:
+    return CANVAS_WEBAPP_URL.rsplit("/", 1)[0] + "/study_app.html"
+
+
+async def process_study_webapp_payload(message: Message, user_id: int, parsed: dict) -> bool:
+    if not isinstance(parsed, dict) or parsed.get("app") != "study":
+        return False
+
+    update_study_profile(
+        DB_PATH,
+        user_id,
+        grade=parsed.get("grade", "8 класс"),
+        subject=parsed.get("subject", "Математика"),
+        topic=parsed.get("topic", "Общая тема"),
+        mode=parsed.get("mode", "explain"),
+        waiting_custom_topic=0,
+    )
+    profile = get_study_profile(DB_PATH, user_id)
+
+    if profile["mode"] == "practice":
+        task_text = await generate_topic_task(profile)
+        update_study_profile(DB_PATH, user_id, last_task=task_text)
+        await message.answer(
+            f"✅ {profile['grade']} · {profile['subject']} · {profile['topic']}\n\n{task_text}",
+            reply_markup=main_reply_keyboard(),
+        )
+    else:
+        await message.answer(
+            f"✅ {profile['grade']} · {profile['subject']} · {profile['topic']}\n"
+            "Режим: 📖 Объяснение. Напиши свой вопрос — разберём по шагам.",
+            reply_markup=main_reply_keyboard(),
+        )
+    return True
+
 async def handle_canvas(request: web.Request) -> web.Response:
     return web.Response(text=CANVAS_HTML, content_type="text/html", charset="utf-8")
 
@@ -698,6 +811,7 @@ async def start_web_server() -> web.AppRunner:
     app = web.Application()
     app.router.add_get("/", handle_canvas)
     app.router.add_get("/canvas_app.html", handle_canvas)
+    app.router.add_get("/study_app.html", handle_study)
     app.router.add_get("/health", handle_health)
     runner = web.AppRunner(app)
     await runner.setup()
@@ -845,8 +959,10 @@ async def handle_webapp_data(message: Message) -> None:
     user = ensure_user(u.id, u.username or "", u.first_name or "")
     task = get_task_for_index(user["task_index"])
     raw = message.web_app_data.data if message.web_app_data else ""
-    try:
+            try:
         parsed = json.loads(raw)
+        if await process_study_webapp_payload(message, u.id, parsed):
+            return
         strokes = parsed.get("strokesCount", 0)
     except Exception:
         strokes = 0
