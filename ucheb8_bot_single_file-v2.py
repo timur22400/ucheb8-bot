@@ -188,7 +188,6 @@ async def evaluate_answer(task: dict, user_answer: str) -> str:
                 f"Сверь свой ответ «{clean_ans}» с эталоном по шагам."
             )
 
-
     normalized_user = clean_ans.lower().replace(" ", "")
     normalized_expected = task["answer"].lower().replace(" ", "")
     if normalized_expected in normalized_user:
