@@ -4,6 +4,7 @@ import json
 import os
 import sqlite3
 from aiohttp import web
+import aiohttp
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import Command, CommandStart
 from aiogram.types import (
