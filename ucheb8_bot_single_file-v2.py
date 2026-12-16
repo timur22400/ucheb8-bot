@@ -722,6 +722,72 @@ async def cmd_start(message: Message) -> None:
     )
     await message.answer(text, reply_markup=main_reply_keyboard())
     await message.answer("Быстрые действия по текущему заданию:", reply_markup=task_inline_keyboard(task["id"]))
+@dp.callback_query(F.data == "back_grades")
+async def cb_back_grades(call: CallbackQuery):
+    await call.message.edit_text("Выбери класс:", reply_markup=grades_keyboard())
+    await call.answer()
+
+@dp.callback_query(F.data.startswith("pick_grade:"))
+async def cb_pick_grade(call: CallbackQuery):
+    grade = call.data.split(":", 1)[1]
+    update_study_profile(DB_PATH, call.from_user.id, grade=grade, waiting_custom_topic=0)
+    await call.message.edit_text(
+        f"Класс: {grade}\nВыбери предмет:",
+        reply_markup=subjects_keyboard(grade),
+    )
+    await call.answer()
+
+@dp.callback_query(F.data.startswith("pick_subj:"))
+async def cb_pick_subj(call: CallbackQuery):
+    _, grade, subj_code = call.data.split(":", 2)
+    subj_name = SUBJECTS.get(subj_code, "Математика")
+    update_study_profile(DB_PATH, call.from_user.id, grade=grade, subject=subj_name, waiting_custom_topic=0)
+    await call.message.edit_text(
+        f"Класс: {grade}\nПредмет: {subj_name}\nВыбери тему:",
+        reply_markup=topics_keyboard(grade, subj_code),
+    )
+    await call.answer()
+
+@dp.callback_query(F.data.startswith("pick_topic:"))
+async def cb_pick_topic(call: CallbackQuery):
+    _, subj_code, idx_str = call.data.split(":", 2)
+    topics = PRESET_TOPICS.get(subj_code, [])
+    idx = int(idx_str)
+    topic = topics[idx] if 0 <= idx < len(topics) else "Общая тема"
+    update_study_profile(DB_PATH, call.from_user.id, topic=topic, waiting_custom_topic=0)
+    profile = get_study_profile(DB_PATH, call.from_user.id)
+    await call.message.edit_text(
+        f"Выбрано:\n• Класс: {profile['grade']}\n• Предмет: {profile['subject']}\n• Тема: {profile['topic']}\n\n"
+        "Напиши вопрос для объяснения или нажми «🎯 Новое задание».",
+        reply_markup=mode_keyboard(profile["mode"]),
+    )
+    await call.answer()
+
+@dp.callback_query(F.data.startswith("custom_topic:"))
+async def cb_custom_topic(call: CallbackQuery):
+    update_study_profile(DB_PATH, call.from_user.id, waiting_custom_topic=1)
+    await call.message.edit_text("Напиши название своей темы следующим сообщением:")
+    await call.answer()
+
+@dp.callback_query(F.data.startswith("set_mode:"))
+async def cb_set_mode(call: CallbackQuery):
+    mode = call.data.split(":", 1)[1]
+    update_study_profile(DB_PATH, call.from_user.id, mode=mode, waiting_custom_topic=0)
+    profile = get_study_profile(DB_PATH, call.from_user.id)
+    await call.message.edit_text(
+        f"Режим переключён: {'📖 Объяснение' if mode == 'explain' else '✍️ Практика'}\n"
+        f"Тема: {profile['topic']}",
+        reply_markup=mode_keyboard(mode),
+    )
+    await call.answer()
+
+@dp.callback_query(F.data == "gen_task")
+async def cb_gen_task(call: CallbackQuery):
+    await call.answer("Генерирую задание...")
+    profile = get_study_profile(DB_PATH, call.from_user.id)
+    task_text = await generate_topic_task(profile)
+    update_study_profile(DB_PATH, call.from_user.id, last_task=task_text, mode="practice")
+    await call.message.answer(task_text, reply_markup=mode_keyboard("practice"))
 
 @dp.message(Command("pair"))
 @dp.message(F.text == "🤝 Режим пары")
