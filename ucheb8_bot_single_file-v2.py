@@ -158,6 +158,46 @@ def get_active_reminder_users() -> list[dict]:
     rows = [dict(r) for r in cur.fetchall()]
     conn.close()
     return rows
+async def ask_gemini(prompt: str, system_prompt: str = "") -> str:
+    if not GEMINI_API_KEY:
+        return "Ошибка: не задан GEMINI_API_KEY"
+
+    url = (
+        "https://generativelanguage.googleapis.com/v1beta/models/"
+        f"gemini-2.5-flash:generateContent?key={GEMINI_API_KEY}"
+    )
+    payload: dict = {
+        "contents": [
+            {
+                "role": "user",
+                "parts": [{"text": prompt}],
+            }
+        ]
+    }
+    if system_prompt:
+        payload["systemInstruction"] = {
+            "parts": [{"text": system_prompt}]
+        }
+
+    timeout = aiohttp.ClientTimeout(total=30)
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        async with session.post(url, json=payload) as resp:
+            data = await resp.json(content_type=None)
+            if resp.status != 200:
+                err_msg = (
+                    data.get("error", {}).get("message")
+                    if isinstance(data, dict)
+                    else str(data)
+                )
+                return f"Ошибка Gemini API ({resp.status}): {err_msg}"
+
+            candidates = data.get("candidates") if isinstance(data, dict) else None
+            if not candidates:
+                return "Ошибка: пустой ответ от Gemini API"
+
+            parts = candidates[0].get("content", {}).get("parts", [])
+            text = "".join(p.get("text", "") for p in parts if isinstance(p, dict)).strip()
+            return text or "Ошибка: пустой текст ответа"
 
 # ============================================================================== 
 # ПРОВЕРКА ОТВЕТА (GEMINI API С ЗАПАСНЫМ ЛОКАЛЬНЫМ РАЗБОРОМ)
