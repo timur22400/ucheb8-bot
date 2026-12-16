@@ -167,11 +167,8 @@ async def evaluate_answer(task: dict, user_answer: str) -> str:
     if not clean_ans:
         return "Напиши ответ текстом или отправь рисунок/решение с холста, чтобы я мог его проверить."
 
-    if GEMINI_API_KEY:
+        if GEMINI_API_KEY:
         try:
-            from google import genai  # type: ignore
-
-            client = genai.Client(api_key=GEMINI_API_KEY)
             prompt = (
                 "Ты бережный и понятный репетитор для ученика 8 класса. "
                 "Проверь ответ ученика на учебное задание, объясни шаг за шагом без лишней воды "
@@ -181,20 +178,16 @@ async def evaluate_answer(task: dict, user_answer: str) -> str:
                 f"Эталон: {task['answer']}\n"
                 f"Ответ ученика: {clean_ans}"
             )
-            response = await asyncio.to_thread(
-                client.models.generate_content,
-                model="gemini-2.5-flash",
-                contents=prompt,
-            )
-            text = getattr(response, "text", None)
-            if text and text.strip():
-                return text.strip()
+            ai_text = await ask_gemini(prompt)
+            if ai_text and not ai_text.startswith("Ошибка"):
+                return ai_text.strip()
         except Exception as exc:
             return (
                 f"Не удалось обратиться к Gemini API ({exc}). "
                 f"Эталонный ответ по теме «{task['topic']}»: {task['answer']}. "
                 f"Сверь свой ответ «{clean_ans}» с эталоном по шагам."
             )
+
 
     normalized_user = clean_ans.lower().replace(" ", "")
     normalized_expected = task["answer"].lower().replace(" ", "")
