@@ -959,7 +959,7 @@ async def handle_webapp_data(message: Message) -> None:
     user = ensure_user(u.id, u.username or "", u.first_name or "")
     task = get_task_for_index(user["task_index"])
     raw = message.web_app_data.data if message.web_app_data else ""
-            try:
+       try:
         parsed = json.loads(raw)
         if await process_study_webapp_payload(message, u.id, parsed):
             return
