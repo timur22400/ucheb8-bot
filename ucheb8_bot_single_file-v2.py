@@ -547,14 +547,43 @@ async def handle_webapp_data(message: Message) -> None:
 
 @dp.message(F.text)
 async def handle_text_answer(message: Message) -> None:
-    if message.text.startswith("/"): 
+    if message.text.startswith("/"):
         return
+
+    text = message.text.strip()
+    lower = text.lower()
+    topic_triggers = (
+        "давай тему",
+        "смени тему",
+        "поменяй тему",
+        "другая тема",
+        "новый предмет",
+        "объясни",
+        "правило",
+        "сочинение",
+        "геометр",
+        "алгебр",
+        "русск",
+    )
+
     u = message.from_user
     user = ensure_user(u.id, u.username or "", u.first_name or "")
     task = get_task_for_index(user["task_index"])
+
+    if any(t in lower for t in topic_triggers):
+        system_prompt = (
+            "Ты дружелюбный репетитор для ученика 8 класса. "
+            "Объясняй понятно, по шагам и с примерами по теме запроса (геометрия, алгебра, русский язык, сочинения), "
+            "а в конце предложи небольшое тренировочное задание."
+        )
+        reply = await ask_gemini(text, system_prompt=system_prompt)
+        await message.answer(reply, reply_markup=task_inline_keyboard(task["id"]))
+        return
+
     feedback = await evaluate_answer(task, message.text)
     save_submission(u.id, task["id"], message.text, feedback)
     await message.answer(feedback, reply_markup=task_inline_keyboard(task["id"]))
+
 
 # ============================================================================== 
 # ФОНОВЫЙ ЦИКЛ НАПОМИНАНИЙ И ОСНОВНОЙ ЗАПУСК
