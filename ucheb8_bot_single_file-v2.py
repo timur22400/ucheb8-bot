@@ -863,7 +863,7 @@ async def handle_study_path_payload(message: Message, user_id: int, parsed: dict
 async def process_study_webapp_payload(message: Message, user_id: int, parsed: dict) -> bool:
     if not isinstance(parsed, dict) or parsed.get("app") not in ("study", "study_path"):
         return False
-            if await handle_study_path_payload(message, user_id, parsed):
+        if await handle_study_path_payload(message, user_id, parsed):
         return True
         
 
