@@ -866,7 +866,6 @@ async def process_study_webapp_payload(message: Message, user_id: int, parsed: d
         if await handle_study_path_payload(message, user_id, parsed):
         return True
         
-
     update_study_profile(
         DB_PATH,
         user_id,
