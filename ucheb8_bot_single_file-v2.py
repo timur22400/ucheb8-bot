@@ -770,10 +770,102 @@ async def handle_study(request: web.Request) -> web.Response:
 def build_study_webapp_url() -> str:
     return CANVAS_WEBAPP_URL.rsplit("/", 1)[0] + "/study_app.html"
 
+STUDY_LEVELS = [
+    {"id": "theory", "title": "Теория и суть", "badge": "📖"},
+    {"id": "base", "title": "Базовый уровень", "badge": "🌱"},
+    {"id": "standard", "title": "Типовые задачи", "badge": "⚙️"},
+    {"id": "hard", "title": "Усложнённый", "badge": "🔥"},
+    {"id": "exam", "title": "Контроль / ОГЭ", "badge": "🏆"},
+]
+
+CURRICULUM_MAP = {
+    ("8 класс", "Математика"): [
+        "Алгебраические выражения и дроби",
+        "Квадратные корни и действительные числа",
+        "Квадратные уравнения и неравенства",
+        "Степень с целым показателем и функции",
+        "Четырёхугольники и площади",
+        "Подобные треугольники и окружность",
+    ],
+    ("8 класс", "Русский язык"): [
+        "Синтаксис и пунктуация простого предложения",
+        "Обособленные члены предложения",
+        "Обращения, вводные слова и вставные конструкции",
+        "Сложное предложение (базовый блок)",
+        "Культура речи, текст и сочинение",
+    ],
+    ("8 класс", "Информатика"): [
+        "Системы счисления и элементы логики",
+        "Алгоритмы и исполнители",
+        "Программирование на Python",
+        "Цифровая грамотность и безопасность",
+    ],
+    ("8 класс", "Физика"): [
+        "Тепловые явления",
+        "Электрические явления",
+        "Электромагнитные явления",
+        "Световые явления",
+    ],
+    ("9 класс", "Математика"): [
+        "Функции, графики и последовательности",
+        "Уравнения, неравенства и системы",
+        "Комбинаторика, статистика и теория вероятностей",
+        "Векторы и метод координат",
+        "Соотношения в треугольнике и многоугольниках",
+        "Практико-ориентированные задачи и ОГЭ",
+    ],
+    ("9 класс", "Русский язык"): [
+        "Сложносочинённое и сложноподчинённое предложения",
+        "Бессоюзное предложение и разные виды связи",
+        "Синтаксический и пунктуационный анализ",
+        "Сжатое изложение и сочинение-рассуждение (ОГЭ)",
+    ],
+    ("9 класс", "Информатика"): [
+        "Моделирование и формализация",
+        "Алгоритмизация и программирование",
+        "Обработка информации и базы данных",
+        "ИКТ и сетевые технологии",
+    ],
+    ("9 класс", "Физика"): [
+        "Законы взаимодействия и движения тел (механика)",
+        "Механические колебания и волны",
+        "Электромагнитное поле и индукция",
+        "Строение атома и атомного ядра",
+    ],
+}
+
+
+async def handle_study_path_payload(message: Message, user_id: int, parsed: dict) -> bool:
+    if parsed.get("app") != "study_path":
+        return False
+
+    grade = parsed.get("grade", "8 класс")
+    subject = parsed.get("subject", "Математика")
+    topic = parsed.get("topic", "")
+    level_id = parsed.get("level", "base")
+    level_title = parsed.get("level_title", "Базовый уровень")
+
+    update_study_profile(DB_PATH, user_id, grade=grade, subject=subject, topic=topic, mode="practice")
+    prompt_task = (
+        f"Составь одно учебное задание для ученика ({grade}, предмет: {subject}, "
+        f"тема: «{topic}», ступень: «{level_title}» [{level_id}]). "
+        f"Сначала дай короткую подсказку/правило (2–3 строки), затем само задание."
+    )
+    task_text = await generate_study_task(grade, subject, topic, level_id, fallback_prompt=prompt_task)
+    await message.answer(
+        f"🗺️ <b>{grade} · {subject}</b>\n"
+        f"📌 Тема: <b>{topic}</b>\n"
+        f"🎯 Ступень: <b>{level_title}</b>\n\n{task_text}",
+        reply_markup=main_reply_keyboard(),
+    )
+    return True
 
 async def process_study_webapp_payload(message: Message, user_id: int, parsed: dict) -> bool:
-    if not isinstance(parsed, dict) or parsed.get("app") != "study":
+    if not isinstance(parsed, dict) or parsed.get("app") not in ("study", "study_path"):
         return False
+            if await handle_study_path_payload(message, user_id, parsed):
+        return True
+        
 
     update_study_profile(
         DB_PATH,
