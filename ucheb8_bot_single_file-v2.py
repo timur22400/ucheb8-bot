@@ -1,4 +1,4 @@
-import asyncio
+шimport asyncio
 import html
 import json
 import os
@@ -374,7 +374,7 @@ async def ask_gemini(prompt: str, system_prompt: str = "") -> str:
     if not GEMINI_API_KEY:
         return "Ошибка: не задан GEMINI_API_KEY"
 
-        url = (
+        endpoint_url = (
         "https://generativelanguage.googleapis.com/v1beta/models/"
         f"gemini-3.5-flash-lite:generateContent?key={GEMINI_API_KEY}"
         )
@@ -393,7 +393,7 @@ async def ask_gemini(prompt: str, system_prompt: str = "") -> str:
 
     timeout = aiohttp.ClientTimeout(total=30)
     async with aiohttp.ClientSession(timeout=timeout) as session:
-        async with session.post(url, json=payload) as resp:
+        async with session.post(endpoint_url, json=payload) as resp:
             data = await resp.json(content_type=None)
             if resp.status != 200:
                 err_msg = (
