@@ -305,7 +305,7 @@ def setup_routes(app: web.Application, bot_token: str, free_task):
         return {"correct": ok, "comment": comment, "gained": gained, "state": state_of(user_id)}
 
     async def page(request):
-        return web.FileResponse(Path(__file__).with_name("study_map.html"))
+        return web.FileResponse(Path(__file__).with_name("study_map.html"), headers={"Cache-Control": "no-store"})
 
     app.router.add_get("/study_app.html", page)
     for name, handler in (("state", state), ("prefs", prefs), ("lesson", lesson), ("answer", answer)):

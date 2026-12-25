@@ -481,7 +481,7 @@ def apps_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [InlineKeyboardButton(text="📚 Карта уроков", web_app=WebAppInfo(url=build_study_webapp_url()))],
-            [InlineKeyboardButton(text="✏️ Холст", web_app=WebAppInfo(url=CANVAS_WEBAPP_URL))],
+            [InlineKeyboardButton(text="✏️ Холст", web_app=WebAppInfo(url=CANVAS_WEBAPP_URL + "?v=3"))],
         ]
     )
 
@@ -718,7 +718,7 @@ CANVAS_HTML = """<!DOCTYPE html>
 # HTTP-СЕРВЕР AIOHTTP (ОТДАЁТ ХОЛСТ /canvas_app.html И ЗДОРОВЬЕ /health)
 # ============================================================================== 
 def build_study_webapp_url() -> str:
-    return CANVAS_WEBAPP_URL.rsplit("/", 1)[0] + "/study_app.html"
+    return CANVAS_WEBAPP_URL.rsplit("/", 1)[0] + "/study_app.html?v=3"
 
 STUDY_LEVELS = [
     {"id": "theory", "title": "Теория и суть", "badge": "📖"},
@@ -845,7 +845,7 @@ async def process_study_webapp_payload(message: Message, user_id: int, parsed: d
     return True
 
 async def handle_canvas(request: web.Request) -> web.Response:
-    return web.Response(text=CANVAS_HTML, content_type="text/html", charset="utf-8")
+    return web.Response(text=CANVAS_HTML, content_type="text/html", charset="utf-8", headers={"Cache-Control": "no-store"})
 
 async def handle_health(request: web.Request) -> web.Response:
     return web.Response(text="ok")
@@ -1106,6 +1106,7 @@ async def main() -> None:
     init_db(DB_PATH)
     ensure_study_columns(DB_PATH)
     runner = await start_web_server()
+    print(f"Адрес окон: {build_study_webapp_url()}", flush=True)
     bot = Bot(token=BOT_TOKEN)
     await bot.set_my_commands(
         [
