@@ -10,6 +10,8 @@ MODEL = "gemini-3.5-flash-lite"
 FALLBACK_MODEL = "gemini-flash-lite-latest"
 EXAMS = {"vpr": "ВПР", "oge": "ОГЭ", "ege": "ЕГЭ"}
 EXAM_SIZE = 8
+# какой пробник положен каждому классу
+GRADE_EXAM = {"7": "vpr", "8": "vpr", "9": "oge", "10": "vpr", "11": "ege"}
 XP_PER_EXAMPLE = 25
 MAX_LEVEL = 200
 # сколько примеров на каждой из 6 ступеней
@@ -240,10 +242,12 @@ async def get_lesson(user_id, body):
         raw = await gemini(
             f"{who} Составь ровно {count} заданий уровня {step} из 6 ({STEP_NAMES[step - 1]}). "
             "У каждого задания должен быть короткий проверяемый ответ. Без Markdown и LaTeX. "
-            'Верни только JSON-массив вида [{"q": "условие", "a": "ответ"}].', as_json=True)
+            "К каждому заданию добавь подходящий эмодзи и маленькую яркую картинку SVG (viewBox='0 0 320 140', "
+            "атрибут xmlns обязателен, для тёмного фона), которая иллюстрирует условие и НЕ подсказывает ответ. "
+            'Верни только JSON-массив вида [{"q": "условие", "a": "ответ", "emoji": "", "svg": "<svg ...></svg>"}].', as_json=True)
         try:
-            tasks = [{"q": str(x["q"]), "a": str(x["a"])} for x in raw][:count]
-        except (TypeError, KeyError) as exc:
+            tasks = [{"q": str(x["q"]), "a": str(x["a"]), "emoji": str(x.get("emoji", "")), "svg": str(x.get("svg", ""))} for x in raw][:count]
+        except (TypeError, KeyError, AttributeError) as exc:
             raise AIError("Нейросеть прислала задания в неверном виде. Нажми ещё раз.") from exc
         if len(tasks) != count:
             raise AIError("Нейросеть прислала не все задания. Нажми ещё раз.")
@@ -302,7 +306,8 @@ def setup_routes(app: web.Application, bot_token: str, free_task):
         data, key = await get_lesson(user_id, body)
         if "cards" in data:
             return data
-        return {"tasks": [t["q"] for t in data["tasks"]], "done": done_of(user_id, key)}
+        return {"tasks": [t["q"] for t in data["tasks"]], "done": done_of(user_id, key),
+                "pics": [{"emoji": t.get("emoji", ""), "svg": t.get("svg", "")} for t in data["tasks"]]}
 
     async def answer(user_id, body):
         image = body.get("image", "").split(",")[-1]
@@ -327,6 +332,8 @@ def setup_routes(app: web.Application, bot_token: str, free_task):
     async def exam(user_id, body):
         grade, subject, kind = str(body["grade"]), str(body["subject"]), body["kind"]
         topics, name = CATALOG[grade][subject], EXAMS[kind]
+        if GRADE_EXAM[grade] != kind:
+            raise ValueError
         key = f"exam|{grade}|{subject}|{kind}"
         row = query("SELECT body FROM map_lessons WHERE user_id=? AND lesson=?", (user_id, key))
         if row and not body.get("new"):

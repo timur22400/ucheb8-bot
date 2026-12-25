@@ -34,7 +34,8 @@ WEBAPP_HOST = os.getenv("WEBAPP_HOST", "0.0.0.0")
 _PUBLIC_DOMAIN = os.getenv("RAILWAY_PUBLIC_DOMAIN") or "stunning-presence-production-9cb3ced0.up.railway.app"
 _CUSTOM_URL = os.getenv("CANVAS_WEBAPP_URL", "")
 CANVAS_WEBAPP_URL = (_CUSTOM_URL if "example.com" not in _CUSTOM_URL else "") or f"https://{_PUBLIC_DOMAIN}/canvas_app.html"
-DB_PATH = os.getenv("BOT_DB_PATH", "ucheb8_tutor.db")
+DB_PATH = os.getenv("BOT_DB_PATH") or os.path.join(os.getenv("RAILWAY_VOLUME_MOUNT_PATH", ""), "ucheb8_tutor.db")
+os.environ["BOT_DB_PATH"] = DB_PATH
 
 CURRICULUM = [
     {
@@ -483,7 +484,7 @@ def apps_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [InlineKeyboardButton(text="📚 Карта уроков", web_app=WebAppInfo(url=build_study_webapp_url()))],
-            [InlineKeyboardButton(text="✏️ Холст", web_app=WebAppInfo(url=CANVAS_WEBAPP_URL + "?v=4"))],
+            [InlineKeyboardButton(text="✏️ Холст", web_app=WebAppInfo(url=CANVAS_WEBAPP_URL + "?v=5"))],
         ]
     )
 
@@ -514,7 +515,22 @@ CANVAS_HTML = """<!DOCTYPE html>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>Тетрадный холст — @ucheb8_bot</title>
-  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <script>
+(function () {
+  var data = new URLSearchParams(location.hash.slice(1)).get("tgWebAppData");
+  try { if (data) sessionStorage.setItem("tgData", data); else data = sessionStorage.getItem("tgData"); } catch (e) {}
+  function post(type) {
+    var msg = JSON.stringify({eventType: type, eventData: ""});
+    try {
+      if (window.TelegramWebviewProxy) window.TelegramWebviewProxy.postEvent(type, '""');
+      else if (window.external && window.external.notify) window.external.notify(msg);
+      else if (window.parent !== window) window.parent.postMessage(msg, "*");
+    } catch (e) {}
+  }
+  window.Telegram = {WebApp: {initData: data || "",
+    ready: function () { post("web_app_ready"); }, expand: function () { post("web_app_expand"); }}};
+})();
+</script>
   <style>
     * { box-sizing: border-box; touch-action: none; -webkit-user-select: none; user-select: none; }
     html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #16181d; font-family: system-ui, -apple-system, sans-serif; color: #f3f4f6; }
@@ -560,6 +576,8 @@ CANVAS_HTML = """<!DOCTYPE html>
     let tool = "pen";
     const layer = document.createElement("canvas");
     const ink = layer.getContext("2d");
+    const ready = document.createElement("canvas");
+    let readyKey = "", frame = 0;
     let scale = 1;
     let panX = 0;
     let panY = 0;
@@ -569,11 +587,12 @@ CANVAS_HTML = """<!DOCTYPE html>
     let lastPinchDist = null;
     let lastPinchCenter = null;
     function resize() {
-      const dpr = window.devicePixelRatio || 1;
+      const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
       canvas.width = window.innerWidth * dpr;
       canvas.height = window.innerHeight * dpr;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       layer.width = canvas.width; layer.height = canvas.height;
+      ready.width = canvas.width; ready.height = canvas.height; readyKey = "";
       ink.setTransform(dpr, 0, 0, dpr, 0, 0);
       render();
     }
@@ -623,11 +642,25 @@ CANVAS_HTML = """<!DOCTYPE html>
       ink.restore();
     }
     function render() {
-      drawGrid();
-      ink.clearRect(0, 0, window.innerWidth, window.innerHeight);
-      for (const s of strokes) drawStrokeItem(s);
+      if (!frame) frame = requestAnimationFrame(paint);
+    }
+    function paint() {
+      frame = 0;
+      const w = window.innerWidth, h = window.innerHeight;
+      const key = [strokes.length, scale, panX, panY].join();
+      ink.clearRect(0, 0, w, h);
+      if (key !== readyKey) {
+        for (const s of strokes) drawStrokeItem(s);
+        const r = ready.getContext("2d");
+        r.clearRect(0, 0, ready.width, ready.height);
+        r.drawImage(layer, 0, 0);
+        readyKey = key;
+      } else {
+        ink.drawImage(ready, 0, 0, w, h);
+      }
       if (currentStroke) drawStrokeItem(currentStroke);
-      ctx.drawImage(layer, 0, 0, window.innerWidth, window.innerHeight);
+      drawGrid();
+      ctx.drawImage(layer, 0, 0, w, h);
     }
     function setTool(nextTool) {
       tool = nextTool;
@@ -640,8 +673,8 @@ CANVAS_HTML = """<!DOCTYPE html>
     document.getElementById("tool-ruler").onclick = () => setTool("ruler");
     document.getElementById("tool-compass").onclick = () => setTool("compass");
     document.getElementById("tool-eraser").onclick = () => setTool("eraser");
-    document.getElementById("btn-undo").onclick = () => { strokes.pop(); render(); };
-    document.getElementById("btn-clear").onclick = () => { strokes = []; render(); };
+    document.getElementById("btn-undo").onclick = () => { strokes.pop(); readyKey = ""; render(); };
+    document.getElementById("btn-clear").onclick = () => { strokes = []; readyKey = ""; render(); };
     const params = new URLSearchParams(location.search);
     if (params.get("q")) {
       document.getElementById("hint").textContent = params.get("q");
@@ -654,6 +687,7 @@ CANVAS_HTML = """<!DOCTYPE html>
     sendBtn.textContent = "✅ Проверить";
     sendBtn.onclick = async () => {
       if (!strokes.length) { alert("Сначала нарисуй решение"); return; }
+      paint();
       const body = { initData: (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initData) || "", image: canvas.toDataURL("image/jpeg", 0.7) };
       for (const k of ["grade", "subject", "topic", "step", "i"]) if (params.has(k)) body[k] = params.get(k);
       sendBtn.disabled = true; sendBtn.textContent = "Проверяю…";
@@ -726,7 +760,7 @@ CANVAS_HTML = """<!DOCTYPE html>
 # HTTP-СЕРВЕР AIOHTTP (ОТДАЁТ ХОЛСТ /canvas_app.html И ЗДОРОВЬЕ /health)
 # ============================================================================== 
 def build_study_webapp_url() -> str:
-    return CANVAS_WEBAPP_URL.rsplit("/", 1)[0] + "/study_app.html?v=4"
+    return CANVAS_WEBAPP_URL.rsplit("/", 1)[0] + "/study_app.html?v=5"
 
 STUDY_LEVELS = [
     {"id": "theory", "title": "Теория и суть", "badge": "📖"},
@@ -1155,10 +1189,10 @@ async def reminder_loop(bot: Bot) -> None:
             last_sent_date = today_str
             for u in get_active_reminder_users():
                 try:
-                    task = get_task_for_index(u["task_index"])
                     await bot.send_message(
                         u["user_id"],
-                        f"Напоминание по учёбе: загляни в задание #{task['id']} («{task['topic']}»), когда будет удобно.",
+                        "✏️ 21:00, время позаниматься! Открой холст или карту уроков и реши хотя бы один пример ⚡",
+                        reply_markup=apps_keyboard(),
                     )
                 except Exception:
                     pass

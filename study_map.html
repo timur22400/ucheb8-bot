@@ -2,7 +2,22 @@
 <html lang="ru"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Карта уроков</title>
-<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<script>
+(function () {
+  var data = new URLSearchParams(location.hash.slice(1)).get("tgWebAppData");
+  try { if (data) sessionStorage.setItem("tgData", data); else data = sessionStorage.getItem("tgData"); } catch (e) {}
+  function post(type) {
+    var msg = JSON.stringify({eventType: type, eventData: ""});
+    try {
+      if (window.TelegramWebviewProxy) window.TelegramWebviewProxy.postEvent(type, '""');
+      else if (window.external && window.external.notify) window.external.notify(msg);
+      else if (window.parent !== window) window.parent.postMessage(msg, "*");
+    } catch (e) {}
+  }
+  window.Telegram = {WebApp: {initData: data || "",
+    ready: function () { post("web_app_ready"); }, expand: function () { post("web_app_expand"); }}};
+})();
+</script>
 <style>
 :root{--c:#58cc02}
 *{box-sizing:border-box}
@@ -29,13 +44,17 @@ header{position:sticky;top:0;background:#000;padding:8px;z-index:2}
 #menu{position:fixed;bottom:14px;left:50%;transform:translateX(-50%);z-index:2;padding:12px 34px;font-weight:700;box-shadow:0 5px 0 #0008}
 .card{background:#1b2227;border:2px solid var(--c);border-radius:16px;padding:14px;margin:12px auto;max-width:600px;animation:up .5s both}
 .card img{width:100%;max-height:260px}
-.card .em{font-size:46px;display:inline-block;animation:bob 1.6s infinite}
+.card .em{font-size:46px;display:inline-block;animation:bob 1.6s 3}
 .card p{text-align:left;line-height:1.55;white-space:pre-wrap}
 @keyframes up{from{opacity:0;transform:translateY(30px)}}
 @keyframes bob{50%{transform:translateY(-8px) rotate(8deg)}}
 @keyframes jump{0%,100%{transform:none}30%{transform:translateY(-34px) scale(1.15)}60%{transform:rotate(-14deg)}}
 @keyframes fall{to{transform:translateY(105vh) rotate(720deg)}}
-.win{font-size:110px;animation:jump 1s 4}
+.win{font-size:110px;animation:jump 1s 3}
+.pop{animation:pop .6s both;font-size:24px;font-weight:700}
+.pic{display:block;width:100%;max-width:420px;max-height:180px;margin:auto;animation:up .5s both}
+.task-em{font-size:52px;animation:bob 1.2s 3}
+@keyframes pop{0%{opacity:0;transform:scale(.2)}70%{transform:scale(1.25)}}
 .confetti{position:fixed;top:-20px;z-index:5;pointer-events:none;width:10px;height:16px;animation:fall linear forwards}
 .node button:not(:disabled):active{transform:translateY(5px);box-shadow:none}
 </style></head><body>
@@ -119,10 +138,10 @@ async function openStep(step) {
   try {
     const data = await api("lesson", where);
     if (step === 0) return sheet("Объяснение", ...data.cards.map(card), el("button","Понятно! 👍","on", () => $("#sheet").hidden = true));
-    showTask(where, data.tasks, data.done);
+    showTask(where, data.tasks, data.done, data.pics);
   } catch (e) { sheet("Не получилось", el("p", e.message)); }
 }
-function showTask(where, tasks, done) {
+function showTask(where, tasks, done, pics = []) {
   const i = tasks.findIndex((_, n) => !done.includes(n));
   if (i < 0) return celebrate();
   const input = el("input"), msg = el("p"), btns = el("div","","row");
@@ -134,29 +153,32 @@ function showTask(where, tasks, done) {
       if (r.correct) {
         const level = S.level;
         Object.assign(S, r.state); render();
-        sheet(PETS[S.pet][1], el("div", PETS[S.pet][0], "pet"),
-          el("p", r.comment), el("p", r.gained ? `+${r.gained} опыта` : ""),
+        sheet(PETS[S.pet][1], el("div", PETS[S.pet][0], "win"),
+          el("p", r.comment), el("p", r.gained ? `+${r.gained} опыта ⚡` : "", "pop"),
           el("p", S.level > level ? `Новый уровень: ${S.level}! 🎆` : ""),
-          el("button","Дальше","on", () => showTask(where, tasks, [...done, i])));
-        confetti(25);
+          el("button","Дальше","on", () => showTask(where, tasks, [...done, i], pics)));
+        confetti(40);
       } else { msg.textContent = r.comment; send.disabled = false; }
     } catch (e) { msg.textContent = e.message; send.disabled = false; }
   });
   btns.append(send, el("button","✏️ Решить на холсте","", () => {
     location.href = "canvas_app.html?" + new URLSearchParams({...where, i, q: tasks[i]}) + location.hash;
   }));
-  sheet(`Пример ${i+1} из ${tasks.length}`, el("p", tasks[i]), input, btns, msg);
+  const pic = pics[i] || {};
+  sheet(`Пример ${i+1} из ${tasks.length}`, el("div", pic.emoji || "🧠", "task-em"), picture(pic.svg), el("p", tasks[i]), input, btns, msg);
+}
+function picture(svg) {
+  if (!(svg || "").trim().startsWith("<svg")) return "";
+  const img = el("img", "", "pic");
+  img.onerror = () => img.remove();
+  img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
+  return img;
 }
 function card(c, n) {
   const d = el("div","","card");
   d.style.animationDelay = n * .15 + "s";
   d.append(el("div", c.emoji, "em"), el("h3", c.title));
-  if (c.svg.trim().startsWith("<svg")) {
-    const img = el("img");
-    img.onerror = () => img.remove();
-    img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(c.svg);
-    d.append(img);
-  }
+  d.append(picture(c.svg));
   d.append(el("p", c.text));
   return d;
 }
@@ -171,7 +193,7 @@ function confetti(n) {
   }
 }
 function celebrate() {
-  confetti(120);
+  confetti(60);
   sheet("Ступень пройдена! 🎉", el("div", PETS[S.pet][0], "win"), el("h2", "⭐⭐⭐"), el("p", PETS[S.pet][1]),
     el("button","Дальше","on", () => $("#sheet").hidden = true));
 }
@@ -182,15 +204,15 @@ function menu() {
   const dots = el("div","","row"), pets = el("div","","row");
   dots.append(...S.colors.map(c => { const b = el("button", c === S.color ? "✓" : "", "dot", () => { S.color = c; save(); }); b.style.background = c; b.style.padding = 0; return b; }));
   pets.append(...Object.keys(PETS).map(p => el("button", PETS[p][0], p === S.pet ? "on" : "", () => { S.pet = p; save(); })));
-  sheet("Меню", el("h2", `Уровень ${S.level} из 200`), bar,
+  sheet("Меню", el("h2", `Уровень ${S.level}`), bar,
     el("p", S.need ? `${S.into} / ${S.need} опыта (всего ${S.xp})` : "Максимальный уровень!"),
     el("p","Цвет кружков"), dots, el("p","Помощник"), pets);
 }
 $("#menu").onclick = () => S && menu();
 function examButtons(grade, subject) {
   const d = el("div","","row");
-  d.append(...[["vpr","ВПР"],["oge","ОГЭ"],["ege","ЕГЭ"]].map(([kind, name]) =>
-    el("button", "📝 " + name, "on", () => startExam({grade, subject, kind}, name))));
+  const [kind, name] = {7:["vpr","ВПР"], 8:["vpr","ВПР"], 9:["oge","ОГЭ"], 10:["vpr","ВПР"], 11:["ege","ЕГЭ"]}[grade];
+  d.append(el("button", "📝 Пробный " + name, "on", () => startExam({grade, subject, kind}, name)));
   return d;
 }
 async function startExam(where, name, fresh) {
@@ -213,7 +235,7 @@ async function startExam(where, name, fresh) {
           it.msg.textContent = r.correct ? "✅ Верно" : `❌ ${r.comment} Правильный ответ: ${r.right}`;
         }
         total.textContent = `Результат: ${right} из ${items.length}`;
-        if (right === items.length) confetti(120);
+        if (right === items.length) confetti(60);
       } catch (e) { total.textContent = e.message; }
       send.disabled = false;
     });
