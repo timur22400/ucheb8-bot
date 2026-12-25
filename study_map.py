@@ -7,6 +7,9 @@ import aiohttp
 from aiohttp import web
 
 MODEL = "gemini-3.5-flash-lite"
+FALLBACK_MODEL = "gemini-flash-lite-latest"
+EXAMS = {"vpr": "ВПР", "oge": "ОГЭ", "ege": "ЕГЭ"}
+EXAM_SIZE = 8
 XP_PER_EXAMPLE = 25
 MAX_LEVEL = 200
 # сколько примеров на каждой из 6 ступеней
@@ -147,27 +150,38 @@ class AIError(Exception):
     pass
 
 
-async def gemini(prompt: str, as_json: bool = False, image_b64: str = ""):
+async def gemini(prompt: str = "", as_json: bool = False, image_b64: str = "", contents=None, system: str = ""):
     key = os.getenv("GEMINI_API_KEY", "")
     if not key:
         raise AIError("На сервере не задан GEMINI_API_KEY")
-    parts = [{"text": prompt}]
-    if image_b64:
-        parts.append({"inlineData": {"mimeType": "image/jpeg", "data": image_b64}})
-    payload = {"contents": [{"role": "user", "parts": parts}]}
+    if contents is None:
+        parts = [{"text": prompt}]
+        if image_b64:
+            parts.append({"inlineData": {"mimeType": "image/jpeg", "data": image_b64}})
+        contents = [{"role": "user", "parts": parts}]
+    payload = {"contents": contents}
+    if system:
+        payload["systemInstruction"] = {"parts": [{"text": system}]}
     if as_json:
         payload["generationConfig"] = {"responseMimeType": "application/json"}
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL}:generateContent"
-    try:
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60)) as session:
-            async with session.post(url, json=payload, headers={"x-goog-api-key": key}) as resp:
-                data = await resp.json(content_type=None)
-                if resp.status != 200:
-                    raise AIError(f"Нейросеть не ответила (код {resp.status}). Попробуй позже.")
-        text = "".join(p.get("text", "") for p in data["candidates"][0]["content"]["parts"]).strip()
-        return json.loads(text) if as_json else text
-    except (aiohttp.ClientError, asyncio.TimeoutError, KeyError, IndexError, ValueError) as exc:
-        raise AIError("Нейросеть не ответила. Попробуй ещё раз.") from exc
+    status = 0
+    # при перегрузке повторяем, последняя попытка — на запасной модели
+    for attempt, model in enumerate((MODEL, MODEL, MODEL, FALLBACK_MODEL)):
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60)) as session:
+                async with session.post(url, json=payload, headers={"x-goog-api-key": key}) as resp:
+                    status = resp.status
+                    data = await resp.json(content_type=None) if status == 200 else None
+            if status == 200:
+                text = "".join(p.get("text", "") for p in data["candidates"][0]["content"]["parts"]).strip()
+                return json.loads(text) if as_json else text
+            if status not in (429, 500, 503) and model == MODEL:
+                break
+        except (aiohttp.ClientError, asyncio.TimeoutError, KeyError, IndexError, ValueError):
+            pass
+        await asyncio.sleep(2 * (attempt + 1))
+    raise AIError(f"Нейросеть сейчас перегружена или недоступна (код {status}). Нажми ещё раз через минуту.")
 
 
 def parse_lesson(body: dict):
@@ -207,14 +221,20 @@ async def get_lesson(user_id, body):
     if not is_open(user_id, key, step):
         raise AIError("Сначала пройди предыдущий кружок")
     row = query("SELECT body FROM map_lessons WHERE user_id=? AND lesson=?", (user_id, key))
-    if row:
+    if row and (step or "cards" in json.loads(row[0][0])):
         return json.loads(row[0][0]), key
     who = f"Ученик {grade} класса, предмет «{subject}», тема «{topic}»."
     if step == 0:
-        lesson = {"text": await gemini(
-            f"{who} Объясни тему так, чтобы понял даже тот, кто слышит о ней впервые: "
-            "простыми словами, по шагам, с 2–3 разобранными примерами. "
-            "Пиши по-русски, обычным текстом без разметки Markdown и LaTeX, не длиннее 2500 знаков.")}
+        raw = await gemini(
+            f"{who} Объясни тему интересно и понятно тому, кто слышит о ней впервые: живо, с примерами из жизни. "
+            "Сделай 4–5 карточек. В каждой: короткий заголовок, один эмодзи, текст до 450 знаков без Markdown и LaTeX "
+            "и простая наглядная картинка по смыслу карточки в виде SVG (viewBox='0 0 320 180', крупные цветные фигуры, "
+            "подписи по-русски, светлые цвета на тёмном фоне, атрибут xmlns обязателен). "
+            'Верни только JSON {"cards": [{"title": "", "emoji": "", "text": "", "svg": "<svg ...></svg>"}]}.', as_json=True)
+        try:
+            lesson = {"cards": [{k: str(c.get(k, "")) for k in ("title", "emoji", "text", "svg")} for c in raw["cards"]]}
+        except (TypeError, KeyError, AttributeError) as exc:
+            raise AIError("Нейросеть прислала объяснение в неверном виде. Нажми ещё раз.") from exc
     else:
         count = STEPS[step - 1]
         raw = await gemini(
@@ -280,7 +300,7 @@ def setup_routes(app: web.Application, bot_token: str, free_task):
 
     async def lesson(user_id, body):
         data, key = await get_lesson(user_id, body)
-        if "text" in data:
+        if "cards" in data:
             return data
         return {"tasks": [t["q"] for t in data["tasks"]], "done": done_of(user_id, key)}
 
@@ -304,9 +324,42 @@ def setup_routes(app: web.Application, bot_token: str, free_task):
             gained = XP_PER_EXAMPLE
         return {"correct": ok, "comment": comment, "gained": gained, "state": state_of(user_id)}
 
+    async def exam(user_id, body):
+        grade, subject, kind = str(body["grade"]), str(body["subject"]), body["kind"]
+        topics, name = CATALOG[grade][subject], EXAMS[kind]
+        key = f"exam|{grade}|{subject}|{kind}"
+        row = query("SELECT body FROM map_lessons WHERE user_id=? AND lesson=?", (user_id, key))
+        if row and not body.get("new"):
+            tasks = json.loads(row[0][0])["tasks"]
+        else:
+            raw = await gemini(
+                f"Составь тренировочный вариант {name} по предмету «{subject}» для ученика {grade} класса: "
+                f"ровно {EXAM_SIZE} заданий в духе настоящего {name}, от простых к сложным. Темы: {', '.join(topics)}. "
+                "У каждого задания короткий проверяемый ответ. Не ссылайся на рисунки. Без Markdown и LaTeX. "
+                'Верни только JSON-массив [{"q": "условие", "a": "ответ"}].', as_json=True)
+            try:
+                tasks = [{"q": str(x["q"]), "a": str(x["a"])} for x in raw][:EXAM_SIZE]
+            except (TypeError, KeyError) as exc:
+                raise AIError("Вариант получился неверным. Нажми ещё раз.") from exc
+            if not tasks:
+                raise AIError("Вариант получился пустым. Нажми ещё раз.")
+            query("INSERT OR REPLACE INTO map_lessons VALUES (?,?,?)",
+                  (user_id, key, json.dumps({"tasks": tasks}, ensure_ascii=False)))
+        return {"tasks": [t["q"] for t in tasks]}
+
+    async def exam_check(user_id, body):
+        key = f"exam|{body['grade']}|{body['subject']}|{body['kind']}"
+        tasks = json.loads(query("SELECT body FROM map_lessons WHERE user_id=? AND lesson=?", (user_id, key))[0][0])["tasks"]
+        i = int(body["i"])
+        if i < 0:
+            raise ValueError
+        text = str(body.get("answer", "")).strip()[:500]
+        ok, comment = await check(tasks[i]["q"], tasks[i]["a"], answer=text) if text else (False, "Нет ответа.")
+        return {"correct": ok, "comment": comment, "right": tasks[i]["a"]}
+
     async def page(request):
         return web.FileResponse(Path(__file__).with_name("study_map.html"), headers={"Cache-Control": "no-store"})
 
     app.router.add_get("/study_app.html", page)
-    for name, handler in (("state", state), ("prefs", prefs), ("lesson", lesson), ("answer", answer)):
+    for name, handler in (("state", state), ("prefs", prefs), ("lesson", lesson), ("answer", answer), ("exam", exam), ("exam_check", exam_check)):
         app.router.add_post(f"/api/{name}", api(handler))

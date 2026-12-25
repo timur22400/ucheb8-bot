@@ -15,7 +15,7 @@ header{position:sticky;top:0;background:#000;padding:8px;z-index:2}
 #xp{height:12px;background:#222b30;border-radius:8px;overflow:hidden;max-width:500px;margin:6px auto}
 #xp i{display:block;height:100%;background:#7ee016}
 #banner{background:var(--c);border-radius:14px;padding:12px;margin:10px auto;max-width:600px;text-align:left;font-weight:700}
-#path{padding:10px 0 80px}
+#path{padding:10px 0 90px}
 .node{position:relative;width:96px;height:96px;margin:14px auto;border-radius:50%}
 .node button{position:absolute;inset:11px;border-radius:50%;padding:0;font-size:30px;background:var(--c);box-shadow:0 6px 0 #0008}
 .node button:disabled{background:#37424a;cursor:default}
@@ -26,11 +26,22 @@ header{position:sticky;top:0;background:#000;padding:8px;z-index:2}
 .pet{font-size:64px}
 .dot{width:34px;height:34px;border-radius:50%}
 [hidden]{display:none}
+#menu{position:fixed;bottom:14px;left:50%;transform:translateX(-50%);z-index:2;padding:12px 34px;font-weight:700;box-shadow:0 5px 0 #0008}
+.card{background:#1b2227;border:2px solid var(--c);border-radius:16px;padding:14px;margin:12px auto;max-width:600px;animation:up .5s both}
+.card img{width:100%;max-height:260px}
+.card .em{font-size:46px;display:inline-block;animation:bob 1.6s infinite}
+.card p{text-align:left;line-height:1.55;white-space:pre-wrap}
+@keyframes up{from{opacity:0;transform:translateY(30px)}}
+@keyframes bob{50%{transform:translateY(-8px) rotate(8deg)}}
+@keyframes jump{0%,100%{transform:none}30%{transform:translateY(-34px) scale(1.15)}60%{transform:rotate(-14deg)}}
+@keyframes fall{to{transform:translateY(105vh) rotate(720deg)}}
+.win{font-size:110px;animation:jump 1s 4}
+.confetti{position:fixed;top:-20px;z-index:5;pointer-events:none;width:10px;height:16px;animation:fall linear forwards}
+.node button:not(:disabled):active{transform:translateY(5px);box-shadow:none}
 </style></head><body>
-<header><div class="row" id="grades"></div><div id="lvl"></div><div id="xp"><i></i></div></header>
-<div id="banner" hidden></div>
+<header><div class="row" id="grades"></div><div id="banner" hidden></div></header>
 <div id="path">Выбери класс сверху 👆</div>
-<div class="row" id="prefs"></div>
+<button id="menu" class="on">☰ Меню</button>
 <div id="sheet" hidden></div>
 <script>
 const tg = window.Telegram && Telegram.WebApp;
@@ -65,8 +76,6 @@ function list(items, click) {
 }
 function header() {
   document.documentElement.style.setProperty("--c", S.color);
-  $("#lvl").textContent = `Уровень ${S.level} из 200 · ` + (S.need ? `${S.into} / ${S.need} опыта` : "максимум!");
-  $("#xp i").style.width = (S.need ? 100 * S.into / S.need : 100) + "%";
   $("#grades").replaceChildren(...Object.keys(S.catalog).map(g =>
     el("button", g + " класс", pick && pick.grade === g ? "on" : "", () =>
       sheet(g + " класс: предметы", list(Object.keys(S.catalog[g]), subject =>
@@ -74,10 +83,10 @@ function header() {
           pick = {grade:g, subject, topic};
           sessionStorage.setItem("pick", JSON.stringify(pick));
           $("#sheet").hidden = true; render();
-        })))))));
+        }), examButtons(g, subject))))))); 
 }
 function render() {
-  header(); prefs();
+  header();
   if (!pick) return;
   const {grade, subject, topic} = pick;
   const banner = $("#banner");
@@ -109,13 +118,13 @@ async function openStep(step) {
   sheet("Секунду…", el("p","Нейросеть готовит урок"));
   try {
     const data = await api("lesson", where);
-    if (step === 0) { const t = el("div", data.text); t.id = "text"; return sheet("Объяснение", t); }
+    if (step === 0) return sheet("Объяснение", ...data.cards.map(card), el("button","Понятно! 👍","on", () => $("#sheet").hidden = true));
     showTask(where, data.tasks, data.done);
   } catch (e) { sheet("Не получилось", el("p", e.message)); }
 }
 function showTask(where, tasks, done) {
   const i = tasks.findIndex((_, n) => !done.includes(n));
-  if (i < 0) return sheet("Ступень пройдена! 🎉", el("div", PETS[S.pet][0], "pet"), el("p", "Открывай следующий кружок."));
+  if (i < 0) return celebrate();
   const input = el("input"), msg = el("p"), btns = el("div","","row");
   input.placeholder = "Твой ответ";
   const send = el("button","Проверить","on", async () => {
@@ -129,6 +138,7 @@ function showTask(where, tasks, done) {
           el("p", r.comment), el("p", r.gained ? `+${r.gained} опыта` : ""),
           el("p", S.level > level ? `Новый уровень: ${S.level}! 🎆` : ""),
           el("button","Дальше","on", () => showTask(where, tasks, [...done, i])));
+        confetti(25);
       } else { msg.textContent = r.comment; send.disabled = false; }
     } catch (e) { msg.textContent = e.message; send.disabled = false; }
   });
@@ -137,11 +147,79 @@ function showTask(where, tasks, done) {
   }));
   sheet(`Пример ${i+1} из ${tasks.length}`, el("p", tasks[i]), input, btns, msg);
 }
-function prefs() {
-  const save = () => { render(); api("prefs", {color:S.color, pet:S.pet}).catch(() => {}); };
-  const dots = S.colors.map(c => { const b = el("button", c === S.color ? "✓" : "", "dot", () => { S.color = c; save(); }); b.style.background = c; b.style.padding = 0; return b; });
-  const pets = Object.keys(PETS).map(p => el("button", PETS[p][0], p === S.pet ? "on" : "", () => { S.pet = p; save(); }));
-  $("#prefs").replaceChildren(...dots, ...pets);
+function card(c, n) {
+  const d = el("div","","card");
+  d.style.animationDelay = n * .15 + "s";
+  d.append(el("div", c.emoji, "em"), el("h3", c.title));
+  if (c.svg.trim().startsWith("<svg")) {
+    const img = el("img");
+    img.onerror = () => img.remove();
+    img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(c.svg);
+    d.append(img);
+  }
+  d.append(el("p", c.text));
+  return d;
+}
+function confetti(n) {
+  for (let k = 0; k < n; k++) {
+    const p = el("i","","confetti");
+    p.style.left = Math.random() * 100 + "vw";
+    p.style.background = S.colors[k % S.colors.length];
+    p.style.animationDuration = 1.5 + Math.random() * 2 + "s";
+    document.body.append(p);
+    setTimeout(() => p.remove(), 3600);
+  }
+}
+function celebrate() {
+  confetti(120);
+  sheet("Ступень пройдена! 🎉", el("div", PETS[S.pet][0], "win"), el("h2", "⭐⭐⭐"), el("p", PETS[S.pet][1]),
+    el("button","Дальше","on", () => $("#sheet").hidden = true));
+}
+function menu() {
+  const bar = el("div"); bar.id = "xp";
+  const fill = el("i"); fill.style.width = (S.need ? 100 * S.into / S.need : 100) + "%"; bar.append(fill);
+  const save = () => { render(); menu(); api("prefs", {color:S.color, pet:S.pet}).catch(() => {}); };
+  const dots = el("div","","row"), pets = el("div","","row");
+  dots.append(...S.colors.map(c => { const b = el("button", c === S.color ? "✓" : "", "dot", () => { S.color = c; save(); }); b.style.background = c; b.style.padding = 0; return b; }));
+  pets.append(...Object.keys(PETS).map(p => el("button", PETS[p][0], p === S.pet ? "on" : "", () => { S.pet = p; save(); })));
+  sheet("Меню", el("h2", `Уровень ${S.level} из 200`), bar,
+    el("p", S.need ? `${S.into} / ${S.need} опыта (всего ${S.xp})` : "Максимальный уровень!"),
+    el("p","Цвет кружков"), dots, el("p","Помощник"), pets);
+}
+$("#menu").onclick = () => S && menu();
+function examButtons(grade, subject) {
+  const d = el("div","","row");
+  d.append(...[["vpr","ВПР"],["oge","ОГЭ"],["ege","ЕГЭ"]].map(([kind, name]) =>
+    el("button", "📝 " + name, "on", () => startExam({grade, subject, kind}, name))));
+  return d;
+}
+async function startExam(where, name, fresh) {
+  sheet("Секунду…", el("p","Составляю пробный вариант " + name));
+  try {
+    const {tasks} = await api("exam", {...where, new: !!fresh});
+    const items = tasks.map((q, i) => {
+      const box = el("div","","card"), input = el("input"), msg = el("p");
+      input.placeholder = "Ответ"; input.style.width = "100%";
+      box.append(el("h3", "Задание " + (i + 1)), el("p", q), input, msg);
+      return {box, input, msg, i};
+    });
+    const total = el("h2"), send = el("button","Проверить вариант","on", async () => {
+      send.disabled = true; let right = 0;
+      try {
+        for (const it of items) {
+          total.textContent = `Проверяю ${it.i + 1} из ${items.length}…`;
+          const r = await api("exam_check", {...where, i: it.i, answer: it.input.value});
+          if (r.correct) right++;
+          it.msg.textContent = r.correct ? "✅ Верно" : `❌ ${r.comment} Правильный ответ: ${r.right}`;
+        }
+        total.textContent = `Результат: ${right} из ${items.length}`;
+        if (right === items.length) confetti(120);
+      } catch (e) { total.textContent = e.message; }
+      send.disabled = false;
+    });
+    sheet(`Пробный ${name} · ${where.subject}`, el("p","Задания составляет нейросеть, это не официальный вариант."),
+      ...items.map(it => it.box), send, total, el("button","🔄 Новый вариант","", () => startExam(where, name, true)));
+  } catch (e) { sheet("Не получилось", el("p", e.message)); }
 }
 api("state").then(s => { S = s; if (pick && !(S.catalog[pick.grade] || {})[pick.subject]) pick = null; render(); })
   .catch(e => $("#path").textContent = e.message);

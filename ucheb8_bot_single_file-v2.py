@@ -21,6 +21,7 @@ from aiogram.types import (
     MenuButtonWebApp,
 )
 import study_map
+import base64
 
 # ============================================================================== 
 # НАСТРОЙКИ И КОНФИГУРАЦИЯ (@ucheb8_bot)
@@ -482,7 +483,7 @@ def apps_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [InlineKeyboardButton(text="📚 Карта уроков", web_app=WebAppInfo(url=build_study_webapp_url()))],
-            [InlineKeyboardButton(text="✏️ Холст", web_app=WebAppInfo(url=CANVAS_WEBAPP_URL + "?v=3"))],
+            [InlineKeyboardButton(text="✏️ Холст", web_app=WebAppInfo(url=CANVAS_WEBAPP_URL + "?v=4"))],
         ]
     )
 
@@ -557,6 +558,8 @@ CANVAS_HTML = """<!DOCTYPE html>
     const canvas = document.getElementById("board");
     const ctx = canvas.getContext("2d");
     let tool = "pen";
+    const layer = document.createElement("canvas");
+    const ink = layer.getContext("2d");
     let scale = 1;
     let panX = 0;
     let panY = 0;
@@ -570,6 +573,8 @@ CANVAS_HTML = """<!DOCTYPE html>
       canvas.width = window.innerWidth * dpr;
       canvas.height = window.innerHeight * dpr;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      layer.width = canvas.width; layer.height = canvas.height;
+      ink.setTransform(dpr, 0, 0, dpr, 0, 0);
       render();
     }
     function drawGrid() {
@@ -593,34 +598,36 @@ CANVAS_HTML = """<!DOCTYPE html>
       return { x: (clientX - panX) / scale, y: (clientY - panY) / scale };
     }
     function drawStrokeItem(s) {
-      ctx.save();
-      ctx.lineCap = "round";
-      ctx.lineJoin = "round";
+      ink.save();
+      ink.lineCap = "round";
+      ink.lineJoin = "round";
       if (s.tool === "eraser") {
-        ctx.strokeStyle = "#faf8f2"; ctx.lineWidth = 22;
+        ink.globalCompositeOperation = "destination-out"; ink.strokeStyle = "#000"; ink.lineWidth = 22;
       } else if (s.tool === "pencil") {
-        ctx.strokeStyle = "rgba(55, 65, 81, 0.65)"; ctx.lineWidth = 2;
+        ink.strokeStyle = "rgba(55, 65, 81, 0.65)"; ink.lineWidth = 2;
       } else {
-        ctx.strokeStyle = "#111827"; ctx.lineWidth = 3;
+        ink.strokeStyle = "#111827"; ink.lineWidth = 3;
       }
       if ((s.tool === "ruler") && s.points.length >= 2) {
         const a = s.points[0]; const b = s.points[s.points.length - 1];
-        ctx.beginPath(); ctx.moveTo(a.x * scale + panX, a.y * scale + panY); ctx.lineTo(b.x * scale + panX, b.y * scale + panY); ctx.stroke();
+        ink.beginPath(); ink.moveTo(a.x * scale + panX, a.y * scale + panY); ink.lineTo(b.x * scale + panX, b.y * scale + panY); ink.stroke();
       } else if ((s.tool === "compass") && s.points.length >= 2) {
         const c = s.points[0]; const edge = s.points[s.points.length - 1];
         const r = Math.hypot(edge.x - c.x, edge.y - c.y) * scale;
-        ctx.beginPath(); ctx.arc(c.x * scale + panX, c.y * scale + panY, r, 0, Math.PI * 2); ctx.stroke();
+        ink.beginPath(); ink.arc(c.x * scale + panX, c.y * scale + panY, r, 0, Math.PI * 2); ink.stroke();
       } else if (s.points.length > 0) {
-        ctx.beginPath(); ctx.moveTo(s.points[0].x * scale + panX, s.points[0].y * scale + panY);
-        for (let i = 1; i < s.points.length; i++) { ctx.lineTo(s.points[i].x * scale + panX, s.points[i].y * scale + panY); }
-        ctx.stroke();
+        ink.beginPath(); ink.moveTo(s.points[0].x * scale + panX, s.points[0].y * scale + panY);
+        for (let i = 1; i < s.points.length; i++) { ink.lineTo(s.points[i].x * scale + panX, s.points[i].y * scale + panY); }
+        ink.stroke();
       }
-      ctx.restore();
+      ink.restore();
     }
     function render() {
       drawGrid();
+      ink.clearRect(0, 0, window.innerWidth, window.innerHeight);
       for (const s of strokes) drawStrokeItem(s);
       if (currentStroke) drawStrokeItem(currentStroke);
+      ctx.drawImage(layer, 0, 0, window.innerWidth, window.innerHeight);
     }
     function setTool(nextTool) {
       tool = nextTool;
@@ -647,7 +654,7 @@ CANVAS_HTML = """<!DOCTYPE html>
     sendBtn.textContent = "✅ Проверить";
     sendBtn.onclick = async () => {
       if (!strokes.length) { alert("Сначала нарисуй решение"); return; }
-      const body = { initData: window.Telegram?.WebApp?.initData || "", image: canvas.toDataURL("image/jpeg", 0.7) };
+      const body = { initData: (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initData) || "", image: canvas.toDataURL("image/jpeg", 0.7) };
       for (const k of ["grade", "subject", "topic", "step", "i"]) if (params.has(k)) body[k] = params.get(k);
       sendBtn.disabled = true; sendBtn.textContent = "Проверяю…";
       try {
@@ -719,7 +726,7 @@ CANVAS_HTML = """<!DOCTYPE html>
 # HTTP-СЕРВЕР AIOHTTP (ОТДАЁТ ХОЛСТ /canvas_app.html И ЗДОРОВЬЕ /health)
 # ============================================================================== 
 def build_study_webapp_url() -> str:
-    return CANVAS_WEBAPP_URL.rsplit("/", 1)[0] + "/study_app.html?v=3"
+    return CANVAS_WEBAPP_URL.rsplit("/", 1)[0] + "/study_app.html?v=4"
 
 STUDY_LEVELS = [
     {"id": "theory", "title": "Теория и суть", "badge": "📖"},
@@ -874,6 +881,7 @@ dp = Dispatcher()
 
 @dp.message(CommandStart())
 async def cmd_start(message: Message) -> None:
+    tutor_sessions.pop(message.from_user.id, None)
     u = message.from_user
     user = ensure_user(u.id, u.username or "", u.first_name or "")
     update_study_profile(DB_PATH, u.id, mode="curriculum", waiting_custom_topic=0)
@@ -1032,6 +1040,59 @@ async def handle_webapp_data(message: Message) -> None:
         "Напиши ответ текстом."
     )
 
+
+TUTOR_SYSTEM = (
+    "Ты репетитор. На фото школьное задание. Не давай решение и ответ сразу. "
+    "Веди ученика наводящими вопросами: по одному вопросу за сообщение, коротко, по-русски, без Markdown и LaTeX. "
+    "Если ученик ошибся, мягко подскажи, где проверить. Когда он пришёл к ответу или просит сдаться, "
+    "похвали, назови правильный ответ, кратко объясни решение и напиши в самом конце [ГОТОВО]. "
+    "Если на фото нет задания, скажи об этом и напиши [ГОТОВО]."
+)
+tutor_sessions: dict[int, list] = {}
+
+def tutor_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="🏳️ Показать ответ", callback_data="tutor:answer"),
+        InlineKeyboardButton(text="✖️ Закончить", callback_data="tutor:stop"),
+    ]])
+
+async def tutor_step(message: Message, user_id: int, parts: list) -> None:
+    history = tutor_sessions.get(user_id, []) + [{"role": "user", "parts": parts}]
+    try:
+        reply = await study_map.gemini(contents=history, system=TUTOR_SYSTEM)
+    except study_map.AIError as exc:
+        await message.answer(str(exc))
+        return
+    tutor_sessions[user_id] = history + [{"role": "model", "parts": [{"text": reply}]}]
+    done = "[ГОТОВО]" in reply or len(history) > 40
+    if done:
+        tutor_sessions.pop(user_id, None)
+    await message.answer(reply.replace("[ГОТОВО]", "").strip()[:4000] or "Готово!",
+                         reply_markup=None if done else tutor_keyboard())
+
+@dp.message(F.photo)
+async def handle_photo(message: Message) -> None:
+    buffer = await message.bot.download(message.photo[-1])
+    image = base64.b64encode(buffer.read()).decode()
+    tutor_sessions.pop(message.from_user.id, None)
+    await message.answer("Смотрю задание…")
+    await tutor_step(message, message.from_user.id, [
+        {"text": message.caption or "Помоги мне решить это задание."},
+        {"inlineData": {"mimeType": "image/jpeg", "data": image}},
+    ])
+
+@dp.callback_query(F.data.startswith("tutor:"))
+async def cb_tutor(call: CallbackQuery) -> None:
+    await call.answer()
+    if call.data == "tutor:answer" and call.from_user.id in tutor_sessions:
+        await tutor_step(call.message, call.from_user.id, [{"text": "Сдаюсь, покажи ответ и решение."}])
+    else:
+        tutor_sessions.pop(call.from_user.id, None)
+        await call.message.answer("Разбор закончен. Пришли новое фото, когда понадобится.")
+
+@dp.message(F.text, lambda m: m.from_user.id in tutor_sessions and not m.text.startswith("/"))
+async def tutor_text(message: Message) -> None:
+    await tutor_step(message, message.from_user.id, [{"text": message.text}])
 
 @dp.message(F.text)
 async def handle_text_answer(message: Message) -> None:
