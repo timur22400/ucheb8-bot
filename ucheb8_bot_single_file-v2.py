@@ -31,7 +31,8 @@ GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
 WEBAPP_PORT = int(os.getenv("PORT", os.getenv("WEBAPP_PORT", "8080")))
 WEBAPP_HOST = os.getenv("WEBAPP_HOST", "0.0.0.0")
 _PUBLIC_DOMAIN = os.getenv("RAILWAY_PUBLIC_DOMAIN", "example.com")
-CANVAS_WEBAPP_URL = os.getenv("CANVAS_WEBAPP_URL") or f"https://{_PUBLIC_DOMAIN}/canvas_app.html"
+_CUSTOM_URL = os.getenv("CANVAS_WEBAPP_URL", "")
+CANVAS_WEBAPP_URL = (_CUSTOM_URL if "example.com" not in _CUSTOM_URL else "") or f"https://{_PUBLIC_DOMAIN}/canvas_app.html"
 DB_PATH = os.getenv("BOT_DB_PATH", "ucheb8_tutor.db")
 
 CURRICULUM = [
@@ -954,6 +955,9 @@ async def cb_gen_task(call: CallbackQuery):
 
 @dp.message(F.text.in_({"✏️ Открыть холст", "📚 Учебный центр"}))
 async def btn_apps(message: Message) -> None:
+    if "example.com" in CANVAS_WEBAPP_URL:
+        await message.answer("У бота пока нет адреса сайта. В Railway: Settings → Networking → Generate Domain, затем Redeploy.")
+        return
     await message.answer("Открывай:", reply_markup=apps_keyboard())
 
 @dp.message(Command("pair"))
