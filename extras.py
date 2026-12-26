@@ -42,10 +42,11 @@ async def fix_task(user_id, body, send_message=None):
     if not comment:
         raise m.AIError("Напиши, что не так с заданием")
     if "kind" in body:
-        key = f"exam|{body['grade']}|{body['subject']}|{body['kind']}"
+        key, owner = f"exam|{body['grade']}|{body['subject']}|{body['kind']}", user_id
     else:
-        key = m.parse_lesson(body)[4]
-    row = m.query("SELECT body FROM map_lessons WHERE user_id=? AND lesson=?", (user_id, key))
+        grade, subject, topic, step, key = m.parse_lesson(body)
+        owner = m.lesson_owner(user_id, grade, subject, topic, step, key)
+    row = m.query("SELECT body FROM map_lessons WHERE user_id=? AND lesson=?", (owner, key))
     data, i = json.loads(row[0][0]), int(body["i"])
     if i < 0:
         raise ValueError
@@ -59,7 +60,8 @@ async def fix_task(user_id, body, send_message=None):
     if not isinstance(new, dict) or not new.get("q") or not str(new.get("a", "")):
         raise m.AIError("Не получилось переделать задание. Попробуй ещё раз.")
     data["tasks"][i] = {"q": str(new["q"]), "a": str(new["a"]), "emoji": str(new.get("emoji", "")), "svg": ""}
-    m.query("UPDATE map_lessons SET body=? WHERE user_id=? AND lesson=?", (json.dumps(data, ensure_ascii=False), user_id, key))
+    # исправленный набор становится личным: общий для остальных не меняется
+    m.query("INSERT OR REPLACE INTO map_lessons VALUES (?,?,?)", (user_id, key, json.dumps(data, ensure_ascii=False)))
     return {"q": data["tasks"][i]["q"], "pic": {"emoji": data["tasks"][i]["emoji"], "svg": ""}}
 
 
