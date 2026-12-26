@@ -6,10 +6,15 @@ from urllib.parse import parse_qsl
 import aiohttp
 from aiohttp import web
 
+import rooms
+from catalog import CATALOG, LABS
+
 MODEL = "gemini-3.5-flash-lite"
 FALLBACK_MODEL = "gemini-flash-lite-latest"
 EXAMS = {"vpr": "ВПР", "oge": "ОГЭ", "ege": "ЕГЭ"}
 EXAM_SIZE = 8
+# на Railway прогресс переживает обновления только с подключённым диском
+PERSISTENT = bool(os.getenv("RAILWAY_VOLUME_MOUNT_PATH")) or not os.getenv("RAILWAY_ENVIRONMENT")
 # какой пробник положен каждому классу
 GRADE_EXAM = {"7": "vpr", "8": "vpr", "9": "oge", "10": "vpr", "11": "ege"}
 XP_PER_EXAMPLE = 25
@@ -20,80 +25,6 @@ STEP_NAMES = ["Очень легко", "Легко", "Средне", "Выше �
 PETS = ["cat", "parrot", "hamster"]
 COLORS = ["#58cc02", "#1cb0f6", "#ff9600", "#ce82ff", "#ff4b4b", "#ff86d0"]
 
-
-def _t(s):
-    return s.split("; ")
-
-
-CATALOG = {
-    "7": {
-        "Алгебра": _t("Выражения и тождества; Линейные уравнения; Функции и графики; Степень с натуральным показателем; Многочлены; Формулы сокращённого умножения; Системы уравнений"),
-        "Геометрия": _t("Точки, прямые и углы; Треугольники; Параллельные прямые; Сумма углов треугольника; Окружность и построения"),
-        "Русский язык": _t("Причастие; Деепричастие; Наречие; Предлог; Союз; Частица"),
-        "Литература": _t("Древнерусская литература; Пушкин и Лермонтов; Гоголь; Тургенев и Некрасов; Литература XX века"),
-        "Английский язык": _t("Present Simple и Continuous; Past Simple; Будущее время; Степени сравнения; Модальные глаголы"),
-        "Физика": _t("Строение вещества; Движение и скорость; Силы; Давление; Работа, мощность и энергия"),
-        "Информатика": _t("Информация и её измерение; Компьютер; Текстовые документы; Компьютерная графика"),
-        "История": _t("Великие географические открытия; Реформация; Россия при Иване Грозном; Смутное время; Россия в XVII веке"),
-        "География": _t("Литосфера и рельеф; Атмосфера и климат; Мировой океан; Материки и страны"),
-        "Биология": _t("Бактерии; Грибы и лишайники; Водоросли и мхи; Семенные растения"),
-    },
-    "8": {
-        "Алгебра": _t("Алгебраические дроби; Квадратные корни; Квадратные уравнения; Неравенства; Степень с целым показателем; Функции"),
-        "Геометрия": _t("Четырёхугольники; Площади; Теорема Пифагора; Подобные треугольники; Окружность"),
-        "Русский язык": _t("Словосочетание и предложение; Односоставные предложения; Однородные члены; Обособленные члены; Вводные слова и обращения"),
-        "Литература": _t("Фонвизин «Недоросль»; Пушкин «Капитанская дочка»; Лермонтов «Мцыри»; Гоголь «Ревизор»; Литература XX века"),
-        "Английский язык": _t("Present Perfect; Past Continuous; Пассивный залог; Условные предложения; Косвенная речь"),
-        "Физика": _t("Тепловые явления; Изменение агрегатных состояний; Электрический ток; Электромагнитные явления; Световые явления"),
-        "Химия": _t("Атомы и элементы; Периодический закон; Химические связи; Химические реакции; Растворы и классы веществ"),
-        "Информатика": _t("Системы счисления; Логика; Алгоритмы и исполнители; Программирование на Python"),
-        "История": _t("Эпоха Петра I; Дворцовые перевороты; Екатерина II; Просвещение; Революции XVIII века"),
-        "География": _t("Территория России; Рельеф России; Климат России; Реки и озёра; Природные зоны"),
-        "Биология": _t("Простейшие; Беспозвоночные; Рыбы и земноводные; Пресмыкающиеся и птицы; Млекопитающие"),
-    },
-    "9": {
-        "Алгебра": _t("Квадратичная функция; Уравнения и неравенства; Системы уравнений; Прогрессии; Вероятность и статистика"),
-        "Геометрия": _t("Векторы; Метод координат; Синусы и косинусы; Правильные многоугольники и круг; Движения"),
-        "Русский язык": _t("Сложносочинённое предложение; Сложноподчинённое предложение; Бессоюзное предложение; Разные виды связи; Сочинение ОГЭ"),
-        "Литература": _t("«Слово о полку Игореве»; «Горе от ума»; «Евгений Онегин»; «Герой нашего времени»; «Мёртвые души»"),
-        "Английский язык": _t("Времена группы Perfect; Герундий и инфинитив; Условные предложения; Словообразование; Письмо ОГЭ"),
-        "Физика": _t("Законы движения; Колебания и волны; Электромагнитное поле; Атом и ядро"),
-        "Химия": _t("Электролиты; Окислительно-восстановительные реакции; Неметаллы; Металлы; Органические вещества"),
-        "Информатика": _t("Моделирование; Алгоритмы и программирование; Электронные таблицы; Базы данных и сети"),
-        "История": _t("Россия при Александре I; Николай I; Великие реформы; Россия в конце XIX века; Начало XX века"),
-        "Обществознание": _t("Человек и общество; Экономика; Политика; Право"),
-        "География": _t("Население России; Хозяйство России; Отрасли промышленности; Регионы России"),
-        "Биология": _t("Клетка; Организм человека; Органы и системы; Нервная система; Здоровье"),
-    },
-    "10": {
-        "Алгебра": _t("Действительные числа; Степени и корни; Показательная функция; Логарифмы; Тригонометрия"),
-        "Геометрия": _t("Аксиомы стереометрии; Параллельность в пространстве; Перпендикулярность; Многогранники"),
-        "Русский язык": _t("Лексика и фразеология; Орфоэпия; Морфемика и словообразование; Орфография; Нормы речи"),
-        "Литература": _t("Островский; Гончаров и Тургенев; Достоевский; Толстой; Чехов"),
-        "Английский язык": _t("Все времена; Модальные глаголы; Фразовые глаголы; Эссе"),
-        "Физика": _t("Кинематика; Динамика; Законы сохранения; Молекулярная физика; Термодинамика; Электростатика"),
-        "Химия": _t("Теория строения; Углеводороды; Спирты и альдегиды; Кислоты и эфиры; Азотсодержащие вещества"),
-        "Информатика": _t("Кодирование информации; Логика; Программирование; Компьютерные сети"),
-        "История": _t("Первая мировая война; Революция 1917 года; СССР в 1920–1930-е; Великая Отечественная война"),
-        "Обществознание": _t("Общество; Человек и познание; Духовная культура; Экономика"),
-        "География": _t("Политическая карта мира; Природные ресурсы; Население мира; Мировое хозяйство"),
-        "Биология": _t("Молекулы жизни; Строение клетки; Обмен веществ; Размножение; Генетика"),
-    },
-    "11": {
-        "Алгебра": _t("Производная; Применение производной; Первообразная и интеграл; Уравнения ЕГЭ; Вероятность"),
-        "Геометрия": _t("Координаты и векторы; Цилиндр, конус и шар; Объёмы тел; Задачи ЕГЭ"),
-        "Русский язык": _t("Синтаксические нормы; Пунктуация; Стилистика; Задания ЕГЭ; Сочинение ЕГЭ"),
-        "Литература": _t("Серебряный век; Горький и Бунин; Булгаков; Шолохов; Литература после 1945 года"),
-        "Английский язык": _t("Грамматика ЕГЭ; Лексика ЕГЭ; Чтение; Письмо и эссе"),
-        "Физика": _t("Магнитное поле; Электромагнитная индукция; Колебания и волны; Оптика; Квантовая и ядерная физика"),
-        "Химия": _t("Строение атома; Химические реакции; Металлы и неметаллы; Задачи ЕГЭ"),
-        "Информатика": _t("Алгоритмы ЕГЭ; Программирование ЕГЭ; Системы и модели; Базы данных"),
-        "История": _t("Холодная война; СССР в 1945–1991; Россия в 1990-е; Россия в XXI веке"),
-        "Обществознание": _t("Социальные отношения; Политика; Право; Задания ЕГЭ"),
-        "География": _t("Регионы мира; Россия в мире; Глобальные проблемы"),
-        "Биология": _t("Эволюция; Происхождение человека; Экосистемы; Биосфера"),
-    },
-}
 
 TOTAL_EXAMPLES = sum(len(t) for g in CATALOG.values() for t in g.values()) * sum(STEPS)
 TOTAL_XP = TOTAL_EXAMPLES * XP_PER_EXAMPLE
@@ -189,11 +120,12 @@ async def gemini(prompt: str = "", as_json: bool = False, image_b64: str = "", c
 def parse_lesson(body: dict):
     """(grade, subject, topic_index, step, key). step 0 — объяснение, 1..6 — ступени."""
     grade, subject = str(body["grade"]), str(body["subject"])
-    ti, step = int(body["topic"]), int(body["step"])
-    topics = CATALOG[grade][subject]
-    if not (0 <= ti < len(topics) and 0 <= step <= len(STEPS)):
+    topics, step = CATALOG[grade][subject], int(body["step"])
+    raw = str(body["topic"]).strip()
+    topic = topics[int(raw)] if raw.isdigit() and int(raw) < len(topics) else raw[:80].replace("|", " ")
+    if not topic or topic.isdigit() or not 0 <= step <= len(STEPS):
         raise KeyError("lesson")
-    return grade, subject, ti, step, f"{grade}|{subject}|{ti}|{step}"
+    return grade, subject, topic, step, f"{grade}|{subject}|{topic}|{step}"
 
 
 def done_of(user_id, key):
@@ -218,23 +150,26 @@ def is_open(user_id, key, step):
 
 
 async def get_lesson(user_id, body):
-    grade, subject, ti, step, key = parse_lesson(body)
-    topic = CATALOG[grade][subject][ti]
+    grade, subject, topic, step, key = parse_lesson(body)
     if not is_open(user_id, key, step):
         raise AIError("Сначала пройди предыдущий кружок")
     row = query("SELECT body FROM map_lessons WHERE user_id=? AND lesson=?", (user_id, key))
-    if row and (step or "cards" in json.loads(row[0][0])):
+    if row and (step or json.loads(row[0][0]).get("v") == 2):
         return json.loads(row[0][0]), key
     who = f"Ученик {grade} класса, предмет «{subject}», тема «{topic}»."
     if step == 0:
         raw = await gemini(
             f"{who} Объясни тему интересно и понятно тому, кто слышит о ней впервые: живо, с примерами из жизни. "
-            "Сделай 4–5 карточек. В каждой: короткий заголовок, один эмодзи, текст до 450 знаков без Markdown и LaTeX "
+            "Обязательно дай все точные определения темы и все формулы с расшифровкой букв и единицами "
+            "(формулы обычными символами: ², √, ·, /). Для гуманитарных предметов вместо формул — правила, даты или схемы. "
+            "Сделай 4–6 карточек. В каждой: короткий заголовок, один эмодзи, текст до 450 знаков без Markdown и LaTeX "
             "и простая наглядная картинка по смыслу карточки в виде SVG (viewBox='0 0 320 180', крупные цветные фигуры, "
-            "подписи по-русски, светлые цвета на тёмном фоне, атрибут xmlns обязателен). "
-            'Верни только JSON {"cards": [{"title": "", "emoji": "", "text": "", "svg": "<svg ...></svg>"}]}.', as_json=True)
+            "подписи по-русски, светлые цвета на тёмном фоне, атрибут xmlns обязателен). В поле definition — определение, "
+            "в formulas — массив строк с формулами или правилами (можно пусто). "
+            'Верни только JSON {"cards": [{"title": "", "emoji": "", "definition": "", "formulas": [], "text": "", "svg": "<svg ...></svg>"}]}.', as_json=True)
         try:
-            lesson = {"cards": [{k: str(c.get(k, "")) for k in ("title", "emoji", "text", "svg")} for c in raw["cards"]]}
+            lesson = {"v": 2, "cards": [{**{k: str(c.get(k) or "") for k in ("title", "emoji", "definition", "text", "svg")},
+                                        "formulas": [str(f) for f in (c.get("formulas") or [])]} for c in raw["cards"]]}
         except (TypeError, KeyError, AttributeError) as exc:
             raise AIError("Нейросеть прислала объяснение в неверном виде. Нажми ещё раз.") from exc
     else:
@@ -275,7 +210,27 @@ async def check(task_q, task_a, answer="", image=""):
     return res.get("correct") is True, str(res.get("comment", ""))
 
 
-def setup_routes(app: web.Application, bot_token: str, free_task):
+def topic_done(user_id, prefix):
+    return all(len(done_of(user_id, f"{prefix}|{n}")) >= count for n, count in enumerate(STEPS, 1))
+
+
+async def get_notes(user_id, grade, subject, topic):
+    key = f"notes|{grade}|{subject}|{topic}"
+    row = query("SELECT body FROM map_lessons WHERE user_id=? AND lesson=?", (user_id, key))
+    if row:
+        return json.loads(row[0][0])["text"]
+    text = await gemini(
+        f"Составь конспект для тетради: {grade} класс, предмет «{subject}», тема «{topic}». "
+        "Разделы: определения, формулы или правила, алгоритм решения, один разобранный пример, частые ошибки. "
+        "По-русски, обычным текстом без Markdown и LaTeX, не длиннее 3000 знаков.")
+    query("INSERT OR REPLACE INTO map_lessons VALUES (?,?,?)", (user_id, key, json.dumps({"text": text}, ensure_ascii=False)))
+    return text
+
+
+BACKGROUND = set()
+
+
+def setup_routes(app: web.Application, bot_token: str, free_task, send_message=None):
     """free_task(user_id) -> (условие, ответ) для холста, открытого без урока."""
 
     def api(handler):
@@ -293,7 +248,7 @@ def setup_routes(app: web.Application, bot_token: str, free_task):
         return wrapped
 
     async def state(user_id, body):
-        return {**state_of(user_id), "catalog": CATALOG, "steps": STEPS, "names": STEP_NAMES, "colors": COLORS}
+        return {**state_of(user_id), "labs": LABS, "persistent": PERSISTENT, "catalog": CATALOG, "steps": STEPS, "names": STEP_NAMES, "colors": COLORS}
 
     async def prefs(user_id, body):
         color, pet = body["color"], body["pet"]
@@ -312,6 +267,13 @@ def setup_routes(app: web.Application, bot_token: str, free_task):
     async def answer(user_id, body):
         image = body.get("image", "").split(",")[-1]
         text = str(body.get("answer", "")).strip()[:500]
+        if "lab" in body:
+            title = LABS[str(body["grade"])][body["subject"]][int(body["lab"])]
+            if not image:
+                raise AIError("Сначала нарисуй отчёт")
+            ok, comment = await check(f"Отчёт по лабораторной работе «{title}»: схема или рисунок установки, таблица измерений, расчёты и вывод.",
+                                      "Полный и верный отчёт; значения измерений могут быть учебными", image=image)
+            return {"correct": ok, "comment": comment, "gained": 0}
         if not image and not text:
             raise AIError("Напиши или нарисуй ответ")
         if "grade" not in body:
@@ -327,6 +289,17 @@ def setup_routes(app: web.Application, bot_token: str, free_task):
         if ok and i not in done_of(user_id, key):
             query("INSERT OR IGNORE INTO map_done VALUES (?,?,?)", (user_id, key, i))
             gained = XP_PER_EXAMPLE
+            grade, subject, topic, _, _ = parse_lesson(body)
+            if topic_done(user_id, key.rsplit("|", 1)[0]) and send_message:
+                async def deliver():
+                    try:
+                        notes_text = await get_notes(user_id, grade, subject, topic)
+                        await send_message(user_id, f"📒 Тема пройдена! Конспект: {topic}\n\n{notes_text}"[:4000])
+                    except Exception as exc:
+                        print(f"Конспект не отправлен: {type(exc).__name__}", flush=True)
+                task_ref = asyncio.create_task(deliver())
+                BACKGROUND.add(task_ref)
+                task_ref.add_done_callback(BACKGROUND.discard)
         return {"correct": ok, "comment": comment, "gained": gained, "state": state_of(user_id)}
 
     async def exam(user_id, body):
@@ -364,9 +337,43 @@ def setup_routes(app: web.Application, bot_token: str, free_task):
         ok, comment = await check(tasks[i]["q"], tasks[i]["a"], answer=text) if text else (False, "Нет ответа.")
         return {"correct": ok, "comment": comment, "right": tasks[i]["a"]}
 
+    async def notes(user_id, body):
+        grade, subject, topic, _, key = parse_lesson({**body, "step": 0})
+        if not topic_done(user_id, key.rsplit("|", 1)[0]):
+            raise AIError("Конспект появится, когда пройдёшь все ступени темы")
+        return {"text": await get_notes(user_id, grade, subject, topic)}
+
+    async def lab(user_id, body):
+        grade, subject, n = str(body["grade"]), body["subject"], int(body["lab"])
+        title = LABS[grade][subject][n]
+        key = f"lab|{grade}|{subject}|{n}"
+        row = query("SELECT body FROM map_lessons WHERE user_id=? AND lesson=?", (user_id, key))
+        if row:
+            return json.loads(row[0][0])
+        text = await gemini(
+            f"Оформи школьную лабораторную работу «{title}» ({subject}, {grade} класс) как виртуальную: цель, оборудование, "
+            "правила безопасности, ход работы по шагам, формулы или уравнения реакций, учебные значения измерений "
+            "или описание наблюдений, таблица для заполнения, что написать в выводе (сам вывод не пиши). "
+            "Опыты с реактивами и током выполняются только в школе под присмотром учителя — напиши это. "
+            "Без Markdown и LaTeX, до 3000 знаков.")
+        query("INSERT OR REPLACE INTO map_lessons VALUES (?,?,?)", (user_id, key, json.dumps({"text": text}, ensure_ascii=False)))
+        return {"text": text}
+
+    async def room(user_id, body):
+        state = rooms.handle(user_id, body)
+        if state is None:
+            raise AIError("Комната закрыта. Создай новую кнопкой «Режим пары».")
+        return state
+
+    async def room_page(request):
+        html = Path(__file__).with_name("room.html").read_text(encoding="utf-8")
+        return web.Response(text=html.replace("<!--SHIM-->", app["shim"]), content_type="text/html", headers={"Cache-Control": "no-store"})
+
+    app.router.add_get("/room.html", room_page)
+
     async def page(request):
         return web.FileResponse(Path(__file__).with_name("study_map.html"), headers={"Cache-Control": "no-store"})
 
     app.router.add_get("/study_app.html", page)
-    for name, handler in (("state", state), ("prefs", prefs), ("lesson", lesson), ("answer", answer), ("exam", exam), ("exam_check", exam_check)):
+    for name, handler in (("state", state), ("prefs", prefs), ("lesson", lesson), ("answer", answer), ("exam", exam), ("exam_check", exam_check), ("notes", notes), ("lab", lab), ("room", room)):
         app.router.add_post(f"/api/{name}", api(handler))

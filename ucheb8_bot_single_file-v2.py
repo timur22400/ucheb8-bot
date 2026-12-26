@@ -21,6 +21,7 @@ from aiogram.types import (
     MenuButtonWebApp,
 )
 import study_map
+import rooms
 import base64
 
 # ============================================================================== 
@@ -484,7 +485,7 @@ def apps_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [InlineKeyboardButton(text="📚 Карта уроков", web_app=WebAppInfo(url=build_study_webapp_url()))],
-            [InlineKeyboardButton(text="✏️ Холст", web_app=WebAppInfo(url=CANVAS_WEBAPP_URL + "?v=5"))],
+            [InlineKeyboardButton(text="✏️ Холст", web_app=WebAppInfo(url=CANVAS_WEBAPP_URL + "?v=6"))],
         ]
     )
 
@@ -689,7 +690,7 @@ CANVAS_HTML = """<!DOCTYPE html>
       if (!strokes.length) { alert("Сначала нарисуй решение"); return; }
       paint();
       const body = { initData: (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initData) || "", image: canvas.toDataURL("image/jpeg", 0.7) };
-      for (const k of ["grade", "subject", "topic", "step", "i"]) if (params.has(k)) body[k] = params.get(k);
+      for (const k of ["grade", "subject", "topic", "step", "i", "lab"]) if (params.has(k)) body[k] = params.get(k);
       sendBtn.disabled = true; sendBtn.textContent = "Проверяю…";
       try {
         const r = await fetch("api/answer", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
@@ -760,7 +761,7 @@ CANVAS_HTML = """<!DOCTYPE html>
 # HTTP-СЕРВЕР AIOHTTP (ОТДАЁТ ХОЛСТ /canvas_app.html И ЗДОРОВЬЕ /health)
 # ============================================================================== 
 def build_study_webapp_url() -> str:
-    return CANVAS_WEBAPP_URL.rsplit("/", 1)[0] + "/study_app.html?v=5"
+    return CANVAS_WEBAPP_URL.rsplit("/", 1)[0] + "/study_app.html?v=6"
 
 STUDY_LEVELS = [
     {"id": "theory", "title": "Теория и суть", "badge": "📖"},
@@ -892,13 +893,21 @@ async def handle_canvas(request: web.Request) -> web.Response:
 async def handle_health(request: web.Request) -> web.Response:
     return web.Response(text="ok")
 
+TG_SHIM = CANVAS_HTML[CANVAS_HTML.index("<script>"):CANVAS_HTML.index("</script>") + 9]
+current_bot: Bot | None = None
+
+async def send_message(user_id: int, text: str) -> None:
+    if current_bot:
+        await current_bot.send_message(user_id, text)
+
 def free_canvas_task(user_id: int) -> tuple[str, str]:
     task = get_task_for_index(ensure_user(user_id)["task_index"])
     return task["prompt"], task["answer"]
 
 async def start_web_server() -> web.AppRunner:
     app = web.Application(client_max_size=6 * 1024 * 1024)
-    study_map.setup_routes(app, BOT_TOKEN, free_canvas_task)
+    app["shim"] = TG_SHIM
+    study_map.setup_routes(app, BOT_TOKEN, free_canvas_task, send_message)
     app.router.add_get("/", handle_canvas)
     app.router.add_get("/canvas_app.html", handle_canvas)
     app.router.add_get("/health", handle_health)
@@ -916,6 +925,15 @@ dp = Dispatcher()
 @dp.message(CommandStart())
 async def cmd_start(message: Message) -> None:
     tutor_sessions.pop(message.from_user.id, None)
+    args = (message.text or "").split(maxsplit=1)
+    if len(args) == 2 and args[1].startswith("pair_"):
+        u, code = message.from_user, args[1][5:]
+        ensure_user(u.id, u.username or "", u.first_name or "")
+        if rooms.join_room(code, u.id, (u.first_name or "Друг")[:30]):
+            await message.answer("Ты в паре! Открывай:", reply_markup=pair_keyboard(code))
+        else:
+            await message.answer("Эта комната уже занята или закрыта. Попроси новую ссылку.")
+        return
     u = message.from_user
     user = ensure_user(u.id, u.username or "", u.first_name or "")
     update_study_profile(DB_PATH, u.id, mode="curriculum", waiting_custom_topic=0)
@@ -1002,17 +1020,20 @@ async def btn_apps(message: Message) -> None:
         return
     await message.answer("Открывай:", reply_markup=apps_keyboard())
 
+def pair_keyboard(code: str) -> InlineKeyboardMarkup:
+    base = CANVAS_WEBAPP_URL.rsplit("/", 1)[0] + f"/room.html?room={code}"
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="👥 Общий холст", web_app=WebAppInfo(url=base + "&mode=pair"))],
+        [InlineKeyboardButton(text="⚔️ Дуэль на скорость", web_app=WebAppInfo(url=base + "&mode=duel"))],
+    ])
+
 @dp.message(Command("pair"))
 @dp.message(F.text == "🤝 Режим пары")
 async def cmd_pair(message: Message) -> None:
     u = message.from_user
-    user = ensure_user(u.id, u.username or "", u.first_name or "")
-    invite_link = f"https://t.me/{BOT_USERNAME}?start=pair_{u.id}"
-    await message.answer(
-        f"Режим пары для @{html.escape(BOT_USERNAME)}:\n"
-        f"Твой код: {html.escape(user['pair_code'])}\n"
-        f"Ссылка для приглашения: {html.escape(invite_link)}"
-    )
+    code = rooms.create_room(u.id, (u.first_name or "Ученик")[:30])
+    await message.answer(f"Перешли другу эту ссылку, пусть нажмёт и запустит бота:\nhttps://t.me/{BOT_USERNAME}?start=pair_{code}")
+    await message.answer("А ты открывай:", reply_markup=pair_keyboard(code))
 
 @dp.message(F.text == "📘 Текущее задание")
 async def btn_current_task(message: Message) -> None:
@@ -1076,17 +1097,19 @@ async def handle_webapp_data(message: Message) -> None:
 
 
 TUTOR_SYSTEM = (
-    "Ты репетитор. На фото школьное задание. Не давай решение и ответ сразу. "
-    "Веди ученика наводящими вопросами: по одному вопросу за сообщение, коротко, по-русски, без Markdown и LaTeX. "
-    "Если ученик ошибся, мягко подскажи, где проверить. Когда он пришёл к ответу или просит сдаться, "
-    "похвали, назови правильный ответ, кратко объясни решение и напиши в самом конце [ГОТОВО]. "
-    "Если на фото нет задания, скажи об этом и напиши [ГОТОВО]."
+    "Ты репетитор. На фото школьное задание. ГЛАВНОЕ ПРАВИЛО: пока ученик сам не получил ответ, "
+    "ты никогда не называешь ни ответ, ни промежуточные результаты, не подставляешь числа в формулы за него "
+    "и не решаешь похожий пункт вместо него — даже если он говорит «не знаю», «сдаюсь», «скажи ответ» или настаивает. "
+    "В таком случае дай подсказку поменьше: напомни определение или формулу в буквах и спроси один простой вопрос. "
+    "Каждое сообщение: не длиннее 3 предложений и ровно один вопрос. По-русски, без Markdown и LaTeX. "
+    "Только когда ученик сам назвал верный ответ, похвали, повтори ответ, кратко перескажи его решение "
+    "и напиши в самом конце [ГОТОВО]. Если на фото нет задания, скажи об этом и напиши [ГОТОВО]."
 )
 tutor_sessions: dict[int, list] = {}
 
 def tutor_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[[
-        InlineKeyboardButton(text="🏳️ Показать ответ", callback_data="tutor:answer"),
+        InlineKeyboardButton(text="💡 Ещё подсказка", callback_data="tutor:hint"),
         InlineKeyboardButton(text="✖️ Закончить", callback_data="tutor:stop"),
     ]])
 
@@ -1118,8 +1141,8 @@ async def handle_photo(message: Message) -> None:
 @dp.callback_query(F.data.startswith("tutor:"))
 async def cb_tutor(call: CallbackQuery) -> None:
     await call.answer()
-    if call.data == "tutor:answer" and call.from_user.id in tutor_sessions:
-        await tutor_step(call.message, call.from_user.id, [{"text": "Сдаюсь, покажи ответ и решение."}])
+    if call.data == "tutor:hint" and call.from_user.id in tutor_sessions:
+        await tutor_step(call.message, call.from_user.id, [{"text": "Мне трудно. Дай ещё одну маленькую подсказку без ответа."}])
     else:
         tutor_sessions.pop(call.from_user.id, None)
         await call.message.answer("Разбор закончен. Пришли новое фото, когда понадобится.")
@@ -1206,7 +1229,10 @@ async def main() -> None:
     ensure_study_columns(DB_PATH)
     runner = await start_web_server()
     print(f"Адрес окон: {build_study_webapp_url()}", flush=True)
-    bot = Bot(token=BOT_TOKEN)
+    global current_bot, BOT_USERNAME
+    bot = current_bot = Bot(token=BOT_TOKEN)
+    BOT_USERNAME = (await bot.get_me()).username
+    print(f"База: {DB_PATH}; диск подключён: {study_map.PERSISTENT}", flush=True)
     await bot.set_my_commands(
         [
             BotCommand(command="start", description="Запустить бота и показать задание"),

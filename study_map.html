@@ -57,6 +57,8 @@ header{position:sticky;top:0;background:#000;padding:8px;z-index:2}
 @keyframes pop{0%{opacity:0;transform:scale(.2)}70%{transform:scale(1.25)}}
 .confetti{position:fixed;top:-20px;z-index:5;pointer-events:none;width:10px;height:16px;animation:fall linear forwards}
 .node button:not(:disabled):active{transform:translateY(5px);box-shadow:none}
+.def{border-left:4px solid var(--c);padding-left:10px;font-weight:600}
+.formula{background:#000;border:2px dashed var(--c);border-radius:10px;padding:8px;margin:6px 0;font:700 19px ui-monospace,monospace;white-space:pre-wrap}
 </style></head><body>
 <header><div class="row" id="grades"></div><div id="banner" hidden></div></header>
 <div id="path">Выбери класс сверху 👆</div>
@@ -98,19 +100,45 @@ function header() {
   $("#grades").replaceChildren(...Object.keys(S.catalog).map(g =>
     el("button", g + " класс", pick && pick.grade === g ? "on" : "", () =>
       sheet(g + " класс: предметы", list(Object.keys(S.catalog[g]), subject =>
-        sheet(subject + ": темы", list(S.catalog[g][subject], (_, topic) => {
-          pick = {grade:g, subject, topic};
-          sessionStorage.setItem("pick", JSON.stringify(pick));
-          $("#sheet").hidden = true; render();
-        }), examButtons(g, subject))))))); 
+        topicSheet(g, subject))))));
+}
+function topicSheet(grade, subject) {
+  const choose = topic => {
+    pick = {grade, subject, topic};
+    sessionStorage.setItem("pick", JSON.stringify(pick));
+    $("#sheet").hidden = true; render();
+  };
+  const own = el("input"), row = el("div","","row");
+  own.placeholder = "Нет нужной темы? Напиши свою";
+  row.append(own, el("button","OK","on", () => own.value.trim() && choose(own.value.trim())));
+  const labs = (S.labs[grade] || {})[subject];
+  sheet(subject + ": темы",
+    ...(labs ? [el("button","🧪 Лабораторные работы","on", () => sheet("Лабораторные: " + subject, list(labs, (title, lab) => openLab({grade, subject, lab}, title))))] : []),
+    list(S.catalog[grade][subject], name => choose(name)), row, examButtons(grade, subject));
+}
+async function openLab(where, title) {
+  sheet("Секунду…", el("p","Готовлю лабораторную"));
+  try {
+    const {text} = await api("lab", where);
+    const t = el("div", text); t.id = "text";
+    sheet(title, t, el("button","✏️ Оформить отчёт на холсте","on", () => {
+      location.href = "canvas_app.html?" + new URLSearchParams({...where, q: "Лабораторная: " + title}) + location.hash;
+    }));
+  } catch (e) { sheet("Не получилось", el("p", e.message)); }
+}
+async function openNotes() {
+  sheet("Секунду…", el("p","Собираю конспект"));
+  try { const t = el("div", (await api("notes", pick)).text); t.id = "text"; sheet("📒 Конспект", t); }
+  catch (e) { sheet("Конспект", el("p", e.message)); }
 }
 function render() {
   header();
   if (!pick) return;
-  const {grade, subject, topic} = pick;
+  const {grade, subject} = pick;
+  const topic = typeof pick.topic === "number" ? S.catalog[grade][subject][pick.topic] : pick.topic;
   const banner = $("#banner");
   banner.hidden = false;
-  banner.textContent = `${grade} класс · ${subject} · ${S.catalog[grade][subject][topic]}`;
+  banner.textContent = `${grade} класс · ${subject} · ${topic}`;
   const path = $("#path");
   path.replaceChildren();
   let open = true;
@@ -131,6 +159,8 @@ function render() {
     node.append(b); path.append(node);
     if (step) open = open && done >= count;
   });
+  const notes = el("div","","node"), nb = el("button", "📒", "", openNotes);
+  nb.disabled = !open; nb.title = "Конспект темы"; notes.append(nb); path.append(notes);
 }
 async function openStep(step) {
   const where = {...pick, step};
@@ -178,6 +208,8 @@ function card(c, n) {
   const d = el("div","","card");
   d.style.animationDelay = n * .15 + "s";
   d.append(el("div", c.emoji, "em"), el("h3", c.title));
+  if (c.definition) d.append(el("p", "📌 " + c.definition, "def"));
+  (c.formulas || []).forEach(f => d.append(el("div", f, "formula")));
   d.append(picture(c.svg));
   d.append(el("p", c.text));
   return d;
@@ -204,7 +236,7 @@ function menu() {
   const dots = el("div","","row"), pets = el("div","","row");
   dots.append(...S.colors.map(c => { const b = el("button", c === S.color ? "✓" : "", "dot", () => { S.color = c; save(); }); b.style.background = c; b.style.padding = 0; return b; }));
   pets.append(...Object.keys(PETS).map(p => el("button", PETS[p][0], p === S.pet ? "on" : "", () => { S.pet = p; save(); })));
-  sheet("Меню", el("h2", `Уровень ${S.level}`), bar,
+  sheet("Меню", el("p", S.persistent ? "" : "⚠️ Диск не подключён: опыт сотрётся при обновлении бота."), el("h2", `Уровень ${S.level}`), bar,
     el("p", S.need ? `${S.into} / ${S.need} опыта (всего ${S.xp})` : "Максимальный уровень!"),
     el("p","Цвет кружков"), dots, el("p","Помощник"), pets);
 }

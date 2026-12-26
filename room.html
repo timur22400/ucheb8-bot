@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Вдвоём</title>
+<!--SHIM-->
+<style>
+*{box-sizing:border-box}
+body{margin:0;height:100vh;display:flex;flex-direction:column;background:#000;color:#fff;font-family:system-ui,sans-serif;text-align:center}
+button,input{font:inherit;border:0;border-radius:12px;padding:10px 14px;background:#222b30;color:#fff}
+.on{background:#58cc02}
+#top{padding:8px}
+#board{flex:1;width:100%;min-height:0;touch-action:none;background:#faf8f2 linear-gradient(#3b82f622 1px,#0000 1px) 0 0/28px 28px;background-image:linear-gradient(#3b82f622 1px,#0000 1px),linear-gradient(90deg,#3b82f622 1px,#0000 1px)}
+h2{margin:6px}
+[hidden]{display:none!important}
+</style></head><body>
+<div id="top">
+  <div id="who">Подключаюсь…</div>
+  <div id="duel" hidden><h2 id="score"></h2><h2 id="task"></h2>
+    <form id="form"><input id="ans" inputmode="text" autocomplete="off" placeholder="Ответ"> <button class="on">OK</button></form>
+    <button id="start" class="on">⚔️ Начать дуэль</button></div>
+  <button id="pen" class="on">✏️</button> <button id="eraser">🧽</button> <button id="clear">🗑️</button>
+</div>
+<canvas id="board"></canvas>
+<script>
+const tg = window.Telegram.WebApp; tg.ready(); tg.expand();
+const q = new URLSearchParams(location.search), isDuel = q.get("mode") === "duel";
+const $ = s => document.querySelector(s), board = $("#board"), ctx = board.getContext("2d");
+let strokes = [], outbox = [], current = null, eraser = false, since = 0, epoch = 0, busy = false, pending = {};
+$("#duel").hidden = !isDuel;
+// общие координаты: ширина листа всегда 1000 единиц, чтобы у обоих совпадало
+function resize() { board.width = board.clientWidth; board.height = board.clientHeight; draw(); }
+function line(s) {
+  const k = board.width / 1000;
+  ctx.globalCompositeOperation = s.eraser ? "destination-out" : "source-over";
+  ctx.lineWidth = (s.eraser ? 40 : 4) * k; ctx.lineCap = ctx.lineJoin = "round"; ctx.strokeStyle = "#111827";
+  ctx.beginPath();
+  s.points.forEach((p, i) => i ? ctx.lineTo(p.x * k, p.y * k) : ctx.moveTo(p.x * k, p.y * k));
+  if (s.points.length === 1) ctx.lineTo(s.points[0].x * k + .1, s.points[0].y * k);
+  ctx.stroke();
+}
+function draw() { ctx.clearRect(0, 0, board.width, board.height); strokes.concat(outbox, current || []).forEach(line); }
+function point(e) { const r = board.getBoundingClientRect(), k = 1000 / board.width; return {x: Math.round((e.clientX - r.left) * k), y: Math.round((e.clientY - r.top) * k)}; }
+board.onpointerdown = e => { board.setPointerCapture(e.pointerId); current = {eraser, points: [point(e)]}; draw(); };
+board.onpointermove = e => { if (!current) return; const p = point(e); current.points.push(p); line({eraser: current.eraser, points: current.points.slice(-2)}); };
+board.onpointerup = board.onpointercancel = () => { if (current) { if (isDuel) strokes.push(current); else outbox.push(current); } current = null; };
+async function sync() {
+  if (busy) return;
+  busy = true;
+  const send = outbox.slice(0, 20), extra = pending; pending = {};
+  try {
+    const r = await fetch("api/room", {method:"POST", headers:{"Content-Type":"application/json"},
+      body: JSON.stringify({initData: tg.initData, room: q.get("room"), since, epoch, strokes: send, ...extra})});
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error);
+    let changed = send.length > 0 || j.strokes.length > 0;
+    outbox.splice(0, send.length);
+    if (!isDuel) {
+      if (j.epoch !== epoch) { strokes = []; changed = true; }
+      strokes.push(...j.strokes); since = j.total; epoch = j.epoch;
+      if (changed) draw();
+    }
+    $("#who").textContent = j.players.length === 2 ? "👥 " + j.players.join(" и ") : "Ждём друга… перешли ему ссылку из чата";
+    if (isDuel) showDuel(j);
+  } catch (e) { $("#who").textContent = e.message || "Нет связи"; }
+  busy = false;
+}
+function showDuel(j) {
+  const d = j.duel, running = d && d.task;
+  $("#form").hidden = !running;
+  $("#start").hidden = !!(d && d.left > 0) || j.players.length < 2;
+  $("#score").textContent = d ? `Ты ${d.me} : ${d.other} Друг · ⏱ ${Math.ceil(d.left)} с` : "Кто больше решит за минуту?";
+  let text = "";
+  if (d && d.wait > 0) text = "Приготовься… " + Math.ceil(d.wait);
+  else if (running) text = d.task;
+  else if (d) text = d.me > d.other ? "🏆 Ты победил!" : d.me < d.other ? "Друг победил. Реванш?" : "Ничья!";
+  if ($("#task").textContent !== text) $("#task").textContent = text;
+}
+$("#form").onsubmit = e => { e.preventDefault(); if (!$("#ans").value) return; pending.answer = $("#ans").value; $("#ans").value = ""; strokes = []; draw(); sync(); };
+$("#start").onclick = () => { pending.start = true; sync(); };
+const tool = v => { eraser = v; $("#eraser").className = v ? "on" : ""; $("#pen").className = v ? "" : "on"; };
+$("#pen").onclick = () => tool(false); $("#eraser").onclick = () => tool(true);
+$("#clear").onclick = () => { strokes = []; outbox = []; if (!isDuel) pending.clear = true; draw(); };
+window.onresize = resize; resize();
+setInterval(() => { if (!document.hidden) sync(); }, 1000); sync();
+</script></body></html>
