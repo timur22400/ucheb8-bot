@@ -117,6 +117,21 @@ async def gemini(prompt: str = "", as_json: bool = False, image_b64: str = "", c
     raise AIError(f"Нейросеть сейчас перегружена или недоступна (код {status}). Нажми ещё раз через минуту.")
 
 
+VARIANTS = 3  # сколько общих наборов заданий на каждую ступень темы
+
+
+def lesson_owner(user_id, grade, subject, topic, step, key):
+    """Чей урок читать: 0 — общее объяснение, -1..-3 — общие варианты заданий, иначе личный."""
+    if topic not in CATALOG[grade][subject]:
+        return user_id
+    if step == 0:
+        return 0
+    # начатые раньше личные задания не подменяем, иначе собьётся прогресс
+    if query("SELECT 1 FROM map_lessons WHERE user_id=? AND lesson=?", (user_id, key)):
+        return user_id
+    return -(user_id % VARIANTS + 1)
+
+
 def parse_lesson(body: dict):
     """(grade, subject, topic_index, step, key). step 0 — объяснение, 1..6 — ступени."""
     grade, subject = str(body["grade"]), str(body["subject"])
@@ -153,8 +168,7 @@ async def get_lesson(user_id, body):
     grade, subject, topic, step, key = parse_lesson(body)
     if not is_open(user_id, key, step):
         raise AIError("Сначала пройди предыдущий кружок")
-    # объяснение темы из списка — одно на всех (user_id 0); задания и свои темы — у каждого свои
-    owner = 0 if step == 0 and topic in CATALOG[grade][subject] else user_id
+    owner = lesson_owner(user_id, grade, subject, topic, step, key)
     row = query("SELECT body FROM map_lessons WHERE user_id=? AND lesson=?", (owner, key))
     if row and (step or json.loads(row[0][0]).get("v") == 2):
         return json.loads(row[0][0]), key
@@ -189,8 +203,11 @@ async def get_lesson(user_id, body):
         if len(tasks) != count:
             raise AIError("Нейросеть прислала не все задания. Нажми ещё раз.")
         lesson = {"tasks": tasks}
-    query("INSERT OR REPLACE INTO map_lessons VALUES (?,?,?)", (owner, key, json.dumps(lesson, ensure_ascii=False)))
-    return lesson, key
+    # в общем уроке остаётся первый сохранённый, чтобы ответы сверялись с теми же заданиями
+    conflict = "REPLACE" if owner == user_id else "IGNORE"
+    query(f"INSERT OR {conflict} INTO map_lessons VALUES (?,?,?)", (owner, key, json.dumps(lesson, ensure_ascii=False)))
+    saved = query("SELECT body FROM map_lessons WHERE user_id=? AND lesson=?", (owner, key))
+    return json.loads(saved[0][0]), key
 
 
 def normalize(s: str) -> str:
