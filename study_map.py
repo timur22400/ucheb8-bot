@@ -153,7 +153,9 @@ async def get_lesson(user_id, body):
     grade, subject, topic, step, key = parse_lesson(body)
     if not is_open(user_id, key, step):
         raise AIError("Сначала пройди предыдущий кружок")
-    row = query("SELECT body FROM map_lessons WHERE user_id=? AND lesson=?", (user_id, key))
+    # объяснение темы из списка — одно на всех (user_id 0); задания и свои темы — у каждого свои
+    owner = 0 if step == 0 and topic in CATALOG[grade][subject] else user_id
+    row = query("SELECT body FROM map_lessons WHERE user_id=? AND lesson=?", (owner, key))
     if row and (step or json.loads(row[0][0]).get("v") == 2):
         return json.loads(row[0][0]), key
     who = f"Ученик {grade} класса, предмет «{subject}», тема «{topic}»."
@@ -187,7 +189,7 @@ async def get_lesson(user_id, body):
         if len(tasks) != count:
             raise AIError("Нейросеть прислала не все задания. Нажми ещё раз.")
         lesson = {"tasks": tasks}
-    query("INSERT OR REPLACE INTO map_lessons VALUES (?,?,?)", (user_id, key, json.dumps(lesson, ensure_ascii=False)))
+    query("INSERT OR REPLACE INTO map_lessons VALUES (?,?,?)", (owner, key, json.dumps(lesson, ensure_ascii=False)))
     return lesson, key
 
 
