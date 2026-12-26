@@ -70,15 +70,18 @@ CANVAS_HTML = """<!DOCTYPE html>
 (function () {
   var data = new URLSearchParams(location.hash.slice(1)).get("tgWebAppData");
   try { if (data) sessionStorage.setItem("tgData", data); else data = sessionStorage.getItem("tgData"); } catch (e) {}
-  function post(type) {
-    var msg = JSON.stringify({eventType: type, eventData: ""});
+  function post(type, value) {
+    if (value === undefined) value = "";
+    var msg = JSON.stringify({eventType: type, eventData: value});
     try {
-      if (window.TelegramWebviewProxy) window.TelegramWebviewProxy.postEvent(type, '""');
+      if (window.TelegramWebviewProxy) window.TelegramWebviewProxy.postEvent(type, JSON.stringify(value));
       else if (window.external && window.external.notify) window.external.notify(msg);
       else if (window.parent !== window) window.parent.postMessage(msg, "*");
     } catch (e) {}
   }
+  post("web_app_setup_swipe_behavior", {allow_vertical_swipe: false});
   window.Telegram = {WebApp: {initData: data || "",
+    confirmClose: function (on) { post("web_app_setup_closing_behavior", {need_confirmation: on}); },
     ready: function () { post("web_app_ready"); }, expand: function () { post("web_app_expand"); }}};
 })();
 </script>
@@ -104,9 +107,17 @@ CANVAS_HTML = """<!DOCTYPE html>
       background: rgba(24, 27, 33, 0.85); color: #cbd5e1;
       padding: 6px 10px; border-radius: 10px; font-size: 12px; pointer-events: none;
     }
+    #panel {
+      position: fixed; left: 12px; right: 12px; bottom: 12px; z-index: 30; max-height: 45%; overflow: auto;
+      max-width: 640px; margin: 0 auto; background: rgba(24, 27, 33, 0.97); padding: 14px; border-radius: 14px;
+      line-height: 1.5; font-size: 15px; text-align: center; touch-action: pan-y;
+    }
+    #panel * { touch-action: pan-y; }
+    #panel[hidden] { display: none; }
   </style>
 </head>
 <body>
+  <div id="panel" hidden><div id="panel-text"></div><button id="panel-ok">Понятно</button></div>
   <div id="toolbar">
     <button id="tool-pen" class="active">✏️ Ручка</button>
     <button id="tool-pencil">✎ Карандаш</button>
@@ -128,7 +139,8 @@ CANVAS_HTML = """<!DOCTYPE html>
     const layer = document.createElement("canvas");
     const ink = layer.getContext("2d");
     const ready = document.createElement("canvas");
-    let readyKey = "", frame = 0;
+    const base = ready.getContext("2d");
+    let readyKey = "", frame = 0, penId = null;
     let scale = 1;
     let panX = 0;
     let panY = 0;
@@ -145,6 +157,7 @@ CANVAS_HTML = """<!DOCTYPE html>
       layer.width = canvas.width; layer.height = canvas.height;
       ready.width = canvas.width; ready.height = canvas.height; readyKey = "";
       ink.setTransform(dpr, 0, 0, dpr, 0, 0);
+      base.setTransform(dpr, 0, 0, dpr, 0, 0);
       render();
     }
     function drawGrid() {
@@ -167,7 +180,7 @@ CANVAS_HTML = """<!DOCTYPE html>
     function toWorld(clientX, clientY) {
       return { x: (clientX - panX) / scale, y: (clientY - panY) / scale };
     }
-    function drawStrokeItem(s) {
+    function drawStrokeItem(ink, s) {
       ink.save();
       ink.lineCap = "round";
       ink.lineJoin = "round";
@@ -198,20 +211,22 @@ CANVAS_HTML = """<!DOCTYPE html>
     function paint() {
       frame = 0;
       const w = window.innerWidth, h = window.innerHeight;
-      const key = [strokes.length, scale, panX, panY].join();
-      ink.clearRect(0, 0, w, h);
+      // готовые линии лежат на отдельном листе и перерисовываются только при сдвиге и масштабе
+      const key = [scale, panX, panY].join();
       if (key !== readyKey) {
-        for (const s of strokes) drawStrokeItem(s);
-        const r = ready.getContext("2d");
-        r.clearRect(0, 0, ready.width, ready.height);
-        r.drawImage(layer, 0, 0);
+        base.clearRect(0, 0, w, h);
+        for (const s of strokes) drawStrokeItem(base, s);
         readyKey = key;
-      } else {
-        ink.drawImage(ready, 0, 0, w, h);
       }
-      if (currentStroke) drawStrokeItem(currentStroke);
+      ink.clearRect(0, 0, w, h);
+      ink.drawImage(ready, 0, 0, w, h);
+      if (currentStroke) drawStrokeItem(ink, currentStroke);
       drawGrid();
       ctx.drawImage(layer, 0, 0, w, h);
+    }
+    function commit(s) {
+      strokes.push(s);
+      if (readyKey) drawStrokeItem(base, s);
     }
     function setTool(nextTool) {
       tool = nextTool;
@@ -226,6 +241,23 @@ CANVAS_HTML = """<!DOCTYPE html>
     document.getElementById("tool-eraser").onclick = () => setTool("eraser");
     document.getElementById("btn-undo").onclick = () => { strokes.pop(); readyKey = ""; render(); };
     document.getElementById("btn-clear").onclick = () => { strokes = []; readyKey = ""; render(); };
+    function show(text, then) {
+      document.getElementById("panel-text").textContent = text;
+      document.getElementById("panel").hidden = false;
+      document.getElementById("panel-ok").onclick = () => { document.getElementById("panel").hidden = true; if (then) then(); };
+    }
+    async function call(name, body) {
+      const stop = new AbortController(), timer = setTimeout(() => stop.abort(), 90000);
+      try {
+        const r = await fetch("api/" + name, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: stop.signal });
+        const j = await r.json();
+        if (!r.ok) throw new Error(j.error);
+        return j;
+      } catch (e) {
+        if (e.name === "AbortError") throw new Error("Сервер долго не отвечает. Нажми ещё раз.");
+        throw e;
+      } finally { clearTimeout(timer); }
+    }
     const params = new URLSearchParams(location.search);
     if (params.get("q")) {
       document.getElementById("hint").textContent = params.get("q");
@@ -234,24 +266,40 @@ CANVAS_HTML = """<!DOCTYPE html>
       back.onclick = () => { location.href = "study_app.html" + location.hash; };
       document.getElementById("toolbar").prepend(back);
     }
+    if (params.has("i")) {
+      const hint = document.createElement("button");
+      hint.textContent = "💡 Подсказка";
+      hint.onclick = async () => {
+        const body = { initData: window.Telegram.WebApp.initData };
+        for (const k of ["grade", "subject", "topic", "step", "i"]) body[k] = params.get(k);
+        hint.disabled = true; show("Придумываю подсказку…");
+        try { show("💡 " + (await call("hint", body)).text); } catch (e) { show(e.message); }
+        hint.disabled = false;
+      };
+      document.getElementById("toolbar").append(hint);
+    }
     const sendBtn = document.getElementById("btn-send");
     sendBtn.textContent = "✅ Проверить";
     sendBtn.onclick = async () => {
-      if (!strokes.length) { alert("Сначала нарисуй решение"); return; }
+      if (!strokes.length) { show("Сначала нарисуй решение"); return; }
       paint();
       const body = { tz: -new Date().getTimezoneOffset(), initData: (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initData) || "", image: canvas.toDataURL("image/jpeg", 0.7) };
       for (const k of ["grade", "subject", "topic", "step", "i", "lab"]) if (params.has(k)) body[k] = params.get(k);
       sendBtn.disabled = true; sendBtn.textContent = "Проверяю…";
       try {
-        const r = await fetch("api/answer", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-        const j = await r.json();
-        if (!r.ok) throw new Error(j.error);
-        alert((j.correct ? "🎉 Молодец! " : "Пока не так. ") + j.comment + (j.gained ? " +" + j.gained + " опыта ⚡" : "") + (j.coins_gained ? " +1 монета 🪙" : ""));
-        if (j.correct && params.get("q")) location.href = "study_app.html" + location.hash;
-      } catch (e) { alert(e.message || "Не получилось отправить"); }
+        const j = await call("answer", body);
+        show((j.correct ? "🎉 Молодец! " : "Пока не так. ") + j.comment + (j.gained ? " +" + j.gained + " опыта ⚡" : "") + (j.coins_gained ? " +1 монета 🪙" : ""),
+          j.correct && params.get("q") ? () => { location.href = "study_app.html" + location.hash; } : null);
+      } catch (e) { show(e.message || "Не получилось отправить"); }
       sendBtn.disabled = false; sendBtn.textContent = "✅ Проверить";
     };
     canvas.addEventListener("pointerdown", (e) => {
+      // пока пишут стилусом, ладонь не считается
+      if (penId !== null && e.pointerType === "touch") return;
+      if (e.pointerType === "pen") { penId = e.pointerId; activePointers.clear(); currentStroke = null; }
+      // первое касание: забываем пальцы, отпускание которых потерялось, иначе холст «зависает»
+      else if (e.isPrimary) activePointers.clear();
+      try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
       activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
       if (activePointers.size === 1) {
         currentStroke = { tool, points: [toWorld(e.clientX, e.clientY)] };
@@ -289,18 +337,22 @@ CANVAS_HTML = """<!DOCTYPE html>
       }
     });
     function releasePointer(e) {
-      activePointers.delete(e.pointerId);
+      if (e.pointerId === penId) penId = null;
+      if (!activePointers.delete(e.pointerId)) return;
       if (activePointers.size < 2) { lastPinchDist = null; lastPinchCenter = null; }
-      if (currentStroke && currentStroke.points.length > 0) { strokes.push(currentStroke); }
+      if (currentStroke && currentStroke.points.length > 0) { commit(currentStroke); }
       currentStroke = null;
       render();
     }
     canvas.addEventListener("pointerup", releasePointer);
     canvas.addEventListener("pointercancel", releasePointer);
+    canvas.addEventListener("lostpointercapture", releasePointer);
+    document.addEventListener("touchmove", (e) => { if (e.target === canvas) e.preventDefault(); }, { passive: false });
     window.addEventListener("resize", resize);
     if (window.Telegram && window.Telegram.WebApp) {
       window.Telegram.WebApp.ready();
       window.Telegram.WebApp.expand();
+      window.Telegram.WebApp.confirmClose(true);
     }
     resize();
   </script>

@@ -110,10 +110,8 @@ def recent(user_id):
     player(user_id)
     row = m.query("SELECT last_lesson FROM players WHERE user_id=?", (user_id,))[0][0]
     out = []
-    for grade, subject, topic in json.loads(row or "[]"):
+    for grade, subject, topic in json.loads(row or "[]")[:1]:
         prefix = f"{grade}|{subject}|{topic}"
-        if test_passed(user_id, prefix):
-            continue
         done = sum(len(m.done_of(user_id, f"{prefix}|{n}")) for n in range(1, len(m.STEPS) + 1))
         out.append({"grade": grade, "subject": subject, "topic": topic, "done": done, "total": sum(m.STEPS)})
     return out

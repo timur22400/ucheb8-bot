@@ -6,15 +6,18 @@
 (function () {
   var data = new URLSearchParams(location.hash.slice(1)).get("tgWebAppData");
   try { if (data) sessionStorage.setItem("tgData", data); else data = sessionStorage.getItem("tgData"); } catch (e) {}
-  function post(type) {
-    var msg = JSON.stringify({eventType: type, eventData: ""});
+  function post(type, value) {
+    if (value === undefined) value = "";
+    var msg = JSON.stringify({eventType: type, eventData: value});
     try {
-      if (window.TelegramWebviewProxy) window.TelegramWebviewProxy.postEvent(type, '""');
+      if (window.TelegramWebviewProxy) window.TelegramWebviewProxy.postEvent(type, JSON.stringify(value));
       else if (window.external && window.external.notify) window.external.notify(msg);
       else if (window.parent !== window) window.parent.postMessage(msg, "*");
     } catch (e) {}
   }
+  post("web_app_setup_swipe_behavior", {allow_vertical_swipe: false});
   window.Telegram = {WebApp: {initData: data || "",
+    confirmClose: function (on) { post("web_app_setup_closing_behavior", {need_confirmation: on}); },
     ready: function () { post("web_app_ready"); }, expand: function () { post("web_app_expand"); }}};
 })();
 </script>
@@ -75,7 +78,7 @@ textarea{width:100%;min-height:120px;font:inherit;color:#fff;background:#222b30;
 <div id="sheet" hidden></div>
 <script>
 const tg = window.Telegram && Telegram.WebApp;
-if (tg) { tg.ready(); tg.expand(); }
+if (tg) { tg.ready(); tg.expand(); tg.confirmClose(false); }
 const PETS = {cat:["🐱","Мур! Отлично!"], parrot:["🦜","Молодец! Мо-ло-дец!"], hamster:["🐹","Ура, у тебя получилось!"]};
 const $ = s => document.querySelector(s);
 let S, pick = location.hash.includes("tgWebAppData") && !sessionStorage.getItem("back") ? null : JSON.parse(sessionStorage.getItem("pick") || "null");
@@ -100,6 +103,12 @@ function sheet(title, ...children) {
   s.replaceChildren(el("button","✕ Закрыть","",() => s.hidden = true), el("h3",title), ...children);
   s.hidden = false; s.scrollTop = 0;
 }
+function addBack(text, click) {
+  $("#sheet").prepend(el("button", text, "", click), " ");
+}
+function subjects(g) {
+  sheet(g + " класс: предметы", list(Object.keys(S.catalog[g]), subject => topicSheet(g, subject)));
+}
 function list(items, click) {
   const d = el("div","","list");
   items.forEach((name,i) => d.append(el("button",name,"",() => click(name,i))));
@@ -113,9 +122,7 @@ function header() {
   $("#bg").style.backgroundImage = S.bg === "black" ? "none" : `url(bg/${S.bg})`;
   if (S.bg === "black") $("#bg").style.backgroundColor = "#000"; else $("#bg").style.backgroundColor = "";
   $("#grades").replaceChildren(...Object.keys(S.catalog).map(g =>
-    el("button", g + " класс", pick && pick.grade === g ? "on" : "", () =>
-      sheet(g + " класс: предметы", list(Object.keys(S.catalog[g]), subject =>
-        topicSheet(g, subject))))));
+    el("button", g + " класс", pick && pick.grade === g ? "on" : "", () => subjects(g))));
 }
 function topicSheet(grade, subject) {
   const choose = topic => {
@@ -128,8 +135,12 @@ function topicSheet(grade, subject) {
   row.append(own, el("button","OK","on", () => own.value.trim() && choose(own.value.trim())));
   const labs = (S.labs[grade] || {})[subject];
   sheet(subject + ": темы",
-    ...(labs ? [el("button","🧪 Лабораторные работы","on", () => sheet("Лабораторные: " + subject, list(labs, (title, lab) => openLab({grade, subject, lab}, title))))] : []),
+    ...(labs ? [el("button","🧪 Лабораторные работы","on", () => {
+      sheet("Лабораторные: " + subject, list(labs, (title, lab) => openLab({grade, subject, lab}, title)));
+      addBack("⬅️ К темам", () => topicSheet(grade, subject));
+    })] : []),
     list(S.catalog[grade][subject], name => choose(name)), row, examButtons(grade, subject));
+  addBack("⬅️ К предметам", () => subjects(grade));
 }
 async function openLab(where, title) {
   sheet("Секунду…", el("p","Готовлю лабораторную"));
@@ -279,14 +290,19 @@ function showTask(where, tasks, done, pics = []) {
           el("p", S.level > level ? `Новый уровень: ${S.level}! 🎆` : ""),
           el("button","Дальше","on", () => showTask(where, tasks, [...done, i], pics)));
         confetti(40);
-      } else { msg.textContent = r.comment; send.disabled = false; }
+      } else { msg.textContent = "Пока не так. " + r.comment; send.disabled = false; }
     } catch (e) { msg.textContent = e.message; send.disabled = false; }
   });
-  btns.append(send, el("button","✏️ Решить на холсте","", () => {
+  const tip = el("p"), help = el("button","💡 Подсказка","", async () => {
+    help.disabled = true; tip.textContent = "Придумываю подсказку…";
+    try { tip.textContent = "💡 " + (await api("hint", {...where, i})).text; }
+    catch (e) { tip.textContent = e.message; help.disabled = false; }
+  });
+  btns.append(send, help, el("button","✏️ Решить на холсте","", () => {
     sessionStorage.setItem("back", 1); location.href = "canvas_app.html?" + new URLSearchParams({...where, i, q: tasks[i]}) + location.hash;
   }));
   const pic = pics[i] || {};
-  sheet(`Пример ${i+1} из ${tasks.length}`, el("div", pic.emoji || "🧠", "task-em"), picture(pic.svg), el("p", tasks[i]), input, btns, msg,
+  sheet(`Пример ${i+1} из ${tasks.length}`, el("div", pic.emoji || "🧠", "task-em"), picture(pic.svg), el("p", tasks[i]), input, btns, tip, msg,
     el("button","⚠️ Ошибка в задании","", () => fixTask({...where, i}, fresh => {
       const t = [...tasks], p = [...pics]; t[i] = fresh.q; p[i] = fresh.pic; showTask(where, t, done, p);
     })));
@@ -360,7 +376,7 @@ async function practice(id, need) {
       send.disabled = true; msg.textContent = "Проверяю…";
       try {
         const r = await api("practice_answer", {id, answer: input.value});
-        if (!r.correct) { msg.textContent = r.comment; send.disabled = false; return; }
+        if (!r.correct) { msg.textContent = "Пока не так. " + r.comment; send.disabled = false; return; }
         confetti(r.closed ? 60 : 25);
         sheet(r.closed ? "Ошибка исправлена! 🎉" : `Верно! ${r.streak}/${need}`, el("div", PETS[S.pet][0], "win"),
           el("button","Дальше","on", () => r.closed ? openMistakes() : practice(id, need)));
