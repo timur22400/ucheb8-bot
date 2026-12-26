@@ -15,6 +15,7 @@ h2{margin:6px}
 </style></head><body>
 <div id="top">
   <div id="who">Подключаюсь…</div>
+  <div id="invite" hidden><input id="link" readonly style="width:70%"> <button id="copy">Скопировать</button></div>
   <div id="duel" hidden><h2 id="score"></h2><h2 id="task"></h2>
     <form id="form"><input id="ans" inputmode="text" autocomplete="off" placeholder="Ответ"> <button class="on">OK</button></form>
     <button id="start" class="on">⚔️ Начать дуэль</button></div>
@@ -25,7 +26,7 @@ h2{margin:6px}
 const tg = window.Telegram.WebApp; tg.ready(); tg.expand();
 const q = new URLSearchParams(location.search), isDuel = q.get("mode") === "duel";
 const $ = s => document.querySelector(s), board = $("#board"), ctx = board.getContext("2d");
-let strokes = [], outbox = [], current = null, eraser = false, since = 0, epoch = 0, busy = false, pending = {};
+let code = q.get("room") || "", strokes = [], outbox = [], current = null, eraser = false, since = 0, epoch = 0, busy = false, pending = {};
 $("#duel").hidden = !isDuel;
 // общие координаты: ширина листа всегда 1000 единиц, чтобы у обоих совпадало
 function resize() { board.width = board.clientWidth; board.height = board.clientHeight; draw(); }
@@ -49,9 +50,12 @@ async function sync() {
   const send = outbox.slice(0, 20), extra = pending; pending = {};
   try {
     const r = await fetch("api/room", {method:"POST", headers:{"Content-Type":"application/json"},
-      body: JSON.stringify({initData: tg.initData, room: q.get("room"), since, epoch, strokes: send, ...extra})});
+      body: JSON.stringify({initData: tg.initData, room: code, since, epoch, strokes: send, ...extra})});
     const j = await r.json();
     if (!r.ok) throw new Error(j.error);
+    if (code !== j.room) { code = j.room; strokes = []; since = 0; }
+    $("#invite").hidden = j.players.length === 2 || !j.bot;
+    $("#link").value = `https://t.me/${j.bot}?start=pair_${code}`;
     let changed = send.length > 0 || j.strokes.length > 0;
     outbox.splice(0, send.length);
     if (!isDuel) {
@@ -59,7 +63,7 @@ async function sync() {
       strokes.push(...j.strokes); since = j.total; epoch = j.epoch;
       if (changed) draw();
     }
-    $("#who").textContent = j.players.length === 2 ? "👥 " + j.players.join(" и ") : "Ждём друга… перешли ему ссылку из чата";
+    $("#who").textContent = j.players.length === 2 ? "👥 " + j.players.join(" и ") : "Ждём друга… отправь ему эту ссылку";
     if (isDuel) showDuel(j);
   } catch (e) { $("#who").textContent = e.message || "Нет связи"; }
   busy = false;
@@ -80,6 +84,7 @@ $("#start").onclick = () => { pending.start = true; sync(); };
 const tool = v => { eraser = v; $("#eraser").className = v ? "on" : ""; $("#pen").className = v ? "" : "on"; };
 $("#pen").onclick = () => tool(false); $("#eraser").onclick = () => tool(true);
 $("#clear").onclick = () => { strokes = []; outbox = []; if (!isDuel) pending.clear = true; draw(); };
+$("#copy").onclick = () => { $("#link").select(); try { navigator.clipboard.writeText($("#link").value); } catch (e) { document.execCommand("copy"); } $("#copy").textContent = "Готово ✓"; };
 window.onresize = resize; resize();
 setInterval(() => { if (!document.hidden) sync(); }, 1000); sync();
 </script></body></html>

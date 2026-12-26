@@ -1,5 +1,5 @@
 """Карта уроков (как в Duolingo): классы, предметы, темы, опыт и проверка ответов."""
-import asyncio, hashlib, hmac, json, os, sqlite3, time
+import asyncio, hashlib, hmac, json, os, sqlite3, time, traceback
 from pathlib import Path
 from urllib.parse import parse_qsl
 
@@ -114,7 +114,8 @@ async def gemini(prompt: str = "", as_json: bool = False, image_b64: str = "", c
         except (aiohttp.ClientError, asyncio.TimeoutError, KeyError, IndexError, ValueError):
             pass
         await asyncio.sleep(2 * (attempt + 1))
-    raise AIError(f"Нейросеть сейчас перегружена или недоступна (код {status}). Нажми ещё раз через минуту.")
+    print(f"Gemini не ответил, код {status}", flush=True)
+    raise AIError("Нейросеть не отвечает, попробуй через минуту.")
 
 
 VARIANTS = 3  # сколько общих наборов заданий на каждую ступень темы
@@ -264,6 +265,9 @@ def setup_routes(app: web.Application, bot_token: str, free_task, send_message=N
                 return web.json_response({"error": str(exc)}, status=400)
             except (KeyError, ValueError, TypeError, IndexError):
                 return web.json_response({"error": "Неверный запрос"}, status=400)
+            except Exception:
+                traceback.print_exc()
+                return web.json_response({"error": "Что-то сломалось. Попробуй ещё раз через минуту."}, status=500)
         return wrapped
 
     async def state(user_id, body):
@@ -305,6 +309,8 @@ def setup_routes(app: web.Application, bot_token: str, free_task, send_message=N
         task = data["tasks"][i]
         ok, comment = await check(task["q"], task["a"], answer=text, image=image)
         gained = 0
+        if not ok:
+            extras.add_mistake(user_id, body["subject"], task)
         if ok and i not in done_of(user_id, key):
             query("INSERT OR IGNORE INTO map_done VALUES (?,?,?)", (user_id, key, i))
             gained = XP_PER_EXAMPLE
@@ -347,14 +353,20 @@ def setup_routes(app: web.Application, bot_token: str, free_task, send_message=N
         return {"tasks": [t["q"] for t in tasks]}
 
     async def exam_check(user_id, body):
-        key = f"exam|{body['grade']}|{body['subject']}|{body['kind']}"
+        grade, subject, kind = str(body["grade"]), body["subject"], body["kind"]
+        key = f"exam|{grade}|{subject}|{kind}"
         tasks = json.loads(query("SELECT body FROM map_lessons WHERE user_id=? AND lesson=?", (user_id, key))[0][0])["tasks"]
-        i = int(body["i"])
-        if i < 0:
-            raise ValueError
-        text = str(body.get("answer", "")).strip()[:500]
-        ok, comment = await check(tasks[i]["q"], tasks[i]["a"], answer=text) if text else (False, "Нет ответа.")
-        return {"correct": ok, "comment": comment, "right": tasks[i]["a"]}
+        answers = list(body["answers"])
+        results = []
+        for i, task in enumerate(tasks):
+            text = str(answers[i] if i < len(answers) else "").strip()[:500]
+            ok, comment = await check(task["q"], task["a"], answer=text) if text else (False, "Нет ответа.")
+            if not ok:
+                extras.add_mistake(user_id, subject, task)
+            results.append({"correct": ok, "comment": comment, "right": task["a"]})
+        score = sum(r["correct"] for r in results)
+        extras.save_exam(user_id, grade, subject, kind, score, len(tasks))
+        return {"results": results, "score": score, "total": len(tasks)}
 
     async def notes(user_id, body):
         grade, subject, topic, _, key = parse_lesson({**body, "step": 0})
@@ -380,9 +392,7 @@ def setup_routes(app: web.Application, bot_token: str, free_task, send_message=N
 
     async def room(user_id, body):
         state = rooms.handle(user_id, body)
-        if state is None:
-            raise AIError("Комната закрыта. Создай новую кнопкой «Режим пары».")
-        return state
+        return {**state, "bot": os.getenv("BOT_USERNAME", "")}
 
     async def room_page(request):
         html = Path(__file__).with_name("room.html").read_text(encoding="utf-8")
@@ -390,9 +400,29 @@ def setup_routes(app: web.Application, bot_token: str, free_task, send_message=N
 
     app.router.add_get("/room.html", room_page)
 
+    async def report(user_id, body):
+        await extras.report(user_id, body.get("text", ""), send_message)
+        return {}
+
+    async def fix_task(user_id, body):
+        return await extras.fix_task(user_id, body, send_message)
+
+    async def mistakes(user_id, body):
+        return extras.mistakes(user_id)
+
+    async def history(user_id, body):
+        return extras.history(user_id)
+
+    for name, handler in (("report", report), ("fix_task", fix_task), ("mistakes", mistakes), ("history", history),
+                          ("practice", extras.practice), ("practice_answer", extras.practice_answer)):
+        app.router.add_post(f"/api/{name}", api(handler))
+
     async def page(request):
         return web.FileResponse(Path(__file__).with_name("study_map.html"), headers={"Cache-Control": "no-store"})
 
     app.router.add_get("/study_app.html", page)
     for name, handler in (("state", state), ("prefs", prefs), ("lesson", lesson), ("answer", answer), ("exam", exam), ("exam_check", exam_check), ("notes", notes), ("lab", lab), ("room", room)):
         app.router.add_post(f"/api/{name}", api(handler))
+
+
+import extras  # noqa: E402

@@ -2,6 +2,7 @@
 import random, secrets, time
 
 ROOMS: dict = {}
+CURRENT: dict = {}  # в какой комнате ученик сейчас
 DUEL_SECONDS = 60
 
 
@@ -11,6 +12,7 @@ def create_room(user_id, name):
         del ROOMS[code]
     code = secrets.token_hex(4)
     ROOMS[code] = {"used": now, "players": {user_id: name}, "strokes": [], "epoch": 0, "duel": None}
+    CURRENT[user_id] = code
     return code
 
 
@@ -20,7 +22,16 @@ def join_room(code, user_id, name):
         return None
     room["players"][user_id] = name
     room["used"] = time.time()
+    CURRENT[user_id] = code
     return room
+
+
+def my_room(code, user_id, name):
+    """Комната по коду, иначе текущая комната ученика, иначе новая."""
+    for c in (code, CURRENT.get(user_id)):
+        if c in ROOMS and user_id in ROOMS[c]["players"]:
+            return c
+    return create_room(user_id, name)
 
 
 def make_task():
@@ -44,9 +55,8 @@ def clean_stroke(s):
 
 def handle(user_id, body):
     """Общий опрос комнаты: принимает новые штрихи или ответ, возвращает состояние."""
-    room = ROOMS.get(str(body.get("room", "")))
-    if not room or user_id not in room["players"]:
-        return None
+    code = my_room(str(body.get("room") or ""), user_id, "Ты")
+    room = ROOMS[code]
     now = room["used"] = time.time()
     if body.get("clear"):
         room["strokes"], room["epoch"] = [], room["epoch"] + 1
@@ -58,7 +68,7 @@ def handle(user_id, body):
         duel = room["duel"] = {"begin": now + 3, "end": now + 3 + DUEL_SECONDS, "tasks": [],
                                "score": {u: 0 for u in room["players"]}, "pos": {u: 0 for u in room["players"]}}
     since = int(body.get("since", 0)) if body.get("epoch") == room["epoch"] else 0
-    out = {"players": list(room["players"].values()), "epoch": room["epoch"],
+    out = {"room": code, "players": list(room["players"].values()), "epoch": room["epoch"],
            "strokes": room["strokes"][since:], "total": len(room["strokes"]), "duel": None}
     if duel:
         running = duel["begin"] <= now <= duel["end"]

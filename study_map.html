@@ -59,6 +59,7 @@ header{position:sticky;top:0;background:#000;padding:8px;z-index:2}
 .node button:not(:disabled):active{transform:translateY(5px);box-shadow:none}
 .def{border-left:4px solid var(--c);padding-left:10px;font-weight:600}
 .formula{background:#000;border:2px dashed var(--c);border-radius:10px;padding:8px;margin:6px 0;font:700 19px ui-monospace,monospace;white-space:pre-wrap}
+textarea{width:100%;min-height:120px;font:inherit;color:#fff;background:#222b30;border:0;border-radius:12px;padding:10px}
 </style></head><body>
 <header><div class="row" id="grades"></div><div id="banner" hidden></div></header>
 <div id="path">Выбери класс сверху 👆</div>
@@ -195,7 +196,10 @@ function showTask(where, tasks, done, pics = []) {
     location.href = "canvas_app.html?" + new URLSearchParams({...where, i, q: tasks[i]}) + location.hash;
   }));
   const pic = pics[i] || {};
-  sheet(`Пример ${i+1} из ${tasks.length}`, el("div", pic.emoji || "🧠", "task-em"), picture(pic.svg), el("p", tasks[i]), input, btns, msg);
+  sheet(`Пример ${i+1} из ${tasks.length}`, el("div", pic.emoji || "🧠", "task-em"), picture(pic.svg), el("p", tasks[i]), input, btns, msg,
+    el("button","⚠️ Ошибка в задании","", () => fixTask({...where, i}, fresh => {
+      const t = [...tasks], p = [...pics]; t[i] = fresh.q; p[i] = fresh.pic; showTask(where, t, done, p);
+    })));
 }
 function picture(svg) {
   if (!(svg || "").trim().startsWith("<svg")) return "";
@@ -229,6 +233,59 @@ function celebrate() {
   sheet("Ступень пройдена! 🎉", el("div", PETS[S.pet][0], "win"), el("h2", "⭐⭐⭐"), el("p", PETS[S.pet][1]),
     el("button","Дальше","on", () => $("#sheet").hidden = true));
 }
+function fixTask(where, done) {
+  const input = el("input"), msg = el("p");
+  input.placeholder = "Что не так с заданием?"; input.style.width = "100%";
+  const send = el("button","Переделать задание","on", async () => {
+    send.disabled = true; msg.textContent = "Переделываю…";
+    try { done(await api("fix_task", {...where, comment: input.value})); }
+    catch (e) { msg.textContent = e.message; send.disabled = false; }
+  });
+  sheet("Ошибка в задании", input, send, msg);
+}
+function complain() {
+  const input = el("textarea"), msg = el("p");
+  input.placeholder = "Что сломалось или работает неправильно?";
+  sheet("Пожаловаться на ошибку", input, el("button","Отправить","on", async () => {
+    try { await api("report", {text: input.value}); input.value = ""; msg.textContent = "Спасибо! Жалоба сохранена."; }
+    catch (e) { msg.textContent = e.message; }
+  }), msg);
+}
+async function openMistakes() {
+  try {
+    const {items, need} = await api("mistakes");
+    if (!items.length) return sheet("Работа над ошибками", el("p","Открытых ошибок нет 🎉"));
+    const d = el("div","","list");
+    items.forEach(it => d.append(el("button", `${it.subject}: ${it.q.slice(0, 90)} (${it.streak}/${need})`, "", () => practice(it.id, need))));
+    sheet("Работа над ошибками", el("p", `Реши ${need} похожих задания подряд, и ошибка закроется.`), d);
+  } catch (e) { sheet("Не получилось", el("p", e.message)); }
+}
+async function practice(id, need) {
+  sheet("Секунду…", el("p","Составляю похожее задание"));
+  try {
+    const t = await api("practice", {id});
+    const input = el("input"), msg = el("p"), how = el("div", t.how); how.id = "text";
+    input.placeholder = "Твой ответ";
+    const send = el("button","Проверить","on", async () => {
+      send.disabled = true; msg.textContent = "Проверяю…";
+      try {
+        const r = await api("practice_answer", {id, answer: input.value});
+        if (!r.correct) { msg.textContent = r.comment; send.disabled = false; return; }
+        confetti(r.closed ? 60 : 25);
+        sheet(r.closed ? "Ошибка исправлена! 🎉" : `Верно! ${r.streak}/${need}`, el("div", PETS[S.pet][0], "win"),
+          el("button","Дальше","on", () => r.closed ? openMistakes() : practice(id, need)));
+      } catch (e) { msg.textContent = e.message; send.disabled = false; }
+    });
+    sheet("Похожее задание", el("h4","Как решать"), how, el("p", t.q), input, send, msg);
+  } catch (e) { sheet("Не получилось", el("p", e.message)); }
+}
+async function openHistory() {
+  try {
+    const {items} = await api("history");
+    sheet("Мои пробники", ...(items.length ? items.map(x => el("p",
+      `${new Date(x.time * 1000).toLocaleDateString("ru-RU")} · ${x.kind}, ${x.grade} кл., ${x.subject}: ${x.score} из ${x.total}`)) : [el("p","Пока нет решённых вариантов")]));
+  } catch (e) { sheet("Не получилось", el("p", e.message)); }
+}
 function menu() {
   const bar = el("div"); bar.id = "xp";
   const fill = el("i"); fill.style.width = (S.need ? 100 * S.into / S.need : 100) + "%"; bar.append(fill);
@@ -238,7 +295,8 @@ function menu() {
   pets.append(...Object.keys(PETS).map(p => el("button", PETS[p][0], p === S.pet ? "on" : "", () => { S.pet = p; save(); })));
   sheet("Меню", el("p", S.persistent ? "" : "⚠️ Диск не подключён: опыт сотрётся при обновлении бота."), el("h2", `Уровень ${S.level}`), bar,
     el("p", S.need ? `${S.into} / ${S.need} опыта (всего ${S.xp})` : "Максимальный уровень!"),
-    el("p","Цвет кружков"), dots, el("p","Помощник"), pets);
+    el("p","Цвет кружков"), dots, el("p","Помощник"), pets,
+    list(["🔁 Работа над ошибками", "📊 Мои пробники", "⚠️ Пожаловаться на ошибку"], (_, n) => [openMistakes, openHistory, complain][n]()));
 }
 $("#menu").onclick = () => S && menu();
 function examButtons(grade, subject) {
@@ -257,17 +315,14 @@ async function startExam(where, name, fresh) {
       box.append(el("h3", "Задание " + (i + 1)), el("p", q), input, msg);
       return {box, input, msg, i};
     });
+    items.forEach(it => it.box.append(el("button","⚠️ Ошибка в задании","", () => fixTask({...where, i: it.i}, () => startExam(where, name)))));
     const total = el("h2"), send = el("button","Проверить вариант","on", async () => {
-      send.disabled = true; let right = 0;
+      send.disabled = true; total.textContent = "Проверяю, это займёт до минуты…";
       try {
-        for (const it of items) {
-          total.textContent = `Проверяю ${it.i + 1} из ${items.length}…`;
-          const r = await api("exam_check", {...where, i: it.i, answer: it.input.value});
-          if (r.correct) right++;
-          it.msg.textContent = r.correct ? "✅ Верно" : `❌ ${r.comment} Правильный ответ: ${r.right}`;
-        }
-        total.textContent = `Результат: ${right} из ${items.length}`;
-        if (right === items.length) confetti(60);
+        const r = await api("exam_check", {...where, answers: items.map(it => it.input.value)});
+        r.results.forEach((x, n) => items[n].msg.textContent = x.correct ? "✅ Верно" : `❌ ${x.comment} Правильный ответ: ${x.right}`);
+        total.textContent = `Результат: ${r.score} из ${r.total} · сохранён`;
+        if (r.score === r.total) confetti(60);
       } catch (e) { total.textContent = e.message; }
       send.disabled = false;
     });
