@@ -24,7 +24,7 @@
 body{margin:0;background:#000;color:#fff;font-family:system-ui,sans-serif;text-align:center}
 button,input{font:inherit;color:#fff;border:0;border-radius:12px;background:#222b30;padding:10px 14px}
 button{cursor:pointer}
-header{position:sticky;top:0;background:#000;padding:8px;z-index:2}
+header{position:sticky;top:0;background:#000b;padding:8px;z-index:2}
 .row{display:flex;gap:6px;justify-content:center;flex-wrap:wrap;margin:6px 0}
 .on{background:var(--c)}
 #xp{height:12px;background:#222b30;border-radius:8px;overflow:hidden;max-width:500px;margin:6px auto}
@@ -41,7 +41,14 @@ header{position:sticky;top:0;background:#000;padding:8px;z-index:2}
 .pet{font-size:64px}
 .dot{width:34px;height:34px;border-radius:50%}
 [hidden]{display:none}
-#menu{position:fixed;bottom:14px;left:50%;transform:translateX(-50%);z-index:2;padding:12px 34px;font-weight:700;box-shadow:0 5px 0 #0008}
+nav{position:fixed;bottom:14px;left:0;right:0;z-index:2;display:flex;gap:8px;justify-content:center}
+nav button{padding:12px 20px;font-weight:700;box-shadow:0 5px 0 #0008}
+#bg{position:fixed;inset:0;z-index:-1;background:#000 no-repeat right bottom/cover}
+@media (min-aspect-ratio:3/4){#bg{background-size:auto 100%;-webkit-mask:linear-gradient(90deg,#0000,#000);mask:linear-gradient(90deg,#0000,#000);background-color:#131c33}}
+#fire{filter:grayscale(1);opacity:.55;font-size:20px;margin-right:14px}
+#fire.lit{filter:none;opacity:1;text-shadow:0 0 14px #ff9600}
+#coins{font-size:20px}
+.hello{max-width:560px;margin:8px auto;padding:14px;background:#000a;border-radius:16px;line-height:1.55}
 .card{background:#1b2227;border:2px solid var(--c);border-radius:16px;padding:14px;margin:12px auto;max-width:600px;animation:up .5s both}
 .card img{width:100%;max-height:260px}
 .card .em{font-size:46px;display:inline-block;animation:bob 1.6s 3}
@@ -61,16 +68,18 @@ header{position:sticky;top:0;background:#000;padding:8px;z-index:2}
 .formula{background:#000;border:2px dashed var(--c);border-radius:10px;padding:8px;margin:6px 0;font:700 19px ui-monospace,monospace;white-space:pre-wrap}
 textarea{width:100%;min-height:120px;font:inherit;color:#fff;background:#222b30;border:0;border-radius:12px;padding:10px}
 </style></head><body>
-<header><div class="row" id="grades"></div><div id="banner" hidden></div></header>
+<div id="bg"></div>
+<header><div class="row"><span id="fire">🔥 <b>0</b></span><span id="coins">🪙 0</span></div><div class="row" id="grades"></div><div id="banner" hidden></div></header>
 <div id="path">Выбери класс сверху 👆</div>
-<button id="menu" class="on">☰ Меню</button>
+<nav><button id="menu" class="on">☰ Меню</button><button id="clan" class="on">🛡️ Клан</button><button id="pet" class="on">🐾 Питомец</button></nav>
 <div id="sheet" hidden></div>
 <script>
 const tg = window.Telegram && Telegram.WebApp;
 if (tg) { tg.ready(); tg.expand(); }
 const PETS = {cat:["🐱","Мур! Отлично!"], parrot:["🦜","Молодец! Мо-ло-дец!"], hamster:["🐹","Ура, у тебя получилось!"]};
 const $ = s => document.querySelector(s);
-let S, pick = JSON.parse(sessionStorage.getItem("pick") || "null");
+let S, pick = location.hash.includes("tgWebAppData") && !sessionStorage.getItem("back") ? null : JSON.parse(sessionStorage.getItem("pick") || "null");
+sessionStorage.removeItem("back");
 
 function el(tag, text, cls, click) {
   const e = document.createElement(tag);
@@ -81,7 +90,7 @@ function el(tag, text, cls, click) {
 }
 async function api(name, data = {}) {
   const r = await fetch("api/" + name, {method:"POST", headers:{"Content-Type":"application/json"},
-    body: JSON.stringify({initData: tg ? tg.initData : "", ...data})});
+    body: JSON.stringify({tz: -new Date().getTimezoneOffset(), initData: tg ? tg.initData : "", ...data})});
   const j = await r.json();
   if (!r.ok) throw new Error(j.error || "Ошибка сервера");
   return j;
@@ -98,6 +107,11 @@ function list(items, click) {
 }
 function header() {
   document.documentElement.style.setProperty("--c", S.color);
+  $("#fire b").textContent = S.streak;
+  $("#fire").className = S.lit ? "lit" : "";
+  $("#coins").textContent = "🪙 " + S.coins;
+  $("#bg").style.backgroundImage = S.bg === "black" ? "none" : `url(bg/${S.bg})`;
+  if (S.bg === "black") $("#bg").style.backgroundColor = "#000"; else $("#bg").style.backgroundColor = "";
   $("#grades").replaceChildren(...Object.keys(S.catalog).map(g =>
     el("button", g + " класс", pick && pick.grade === g ? "on" : "", () =>
       sheet(g + " класс: предметы", list(Object.keys(S.catalog[g]), subject =>
@@ -123,7 +137,7 @@ async function openLab(where, title) {
     const {text} = await api("lab", where);
     const t = el("div", text); t.id = "text";
     sheet(title, t, el("button","✏️ Оформить отчёт на холсте","on", () => {
-      location.href = "canvas_app.html?" + new URLSearchParams({...where, q: "Лабораторная: " + title}) + location.hash;
+      sessionStorage.setItem("back", 1); location.href = "canvas_app.html?" + new URLSearchParams({...where, q: "Лабораторная: " + title}) + location.hash;
     }));
   } catch (e) { sheet("Не получилось", el("p", e.message)); }
 }
@@ -132,9 +146,21 @@ async function openNotes() {
   try { const t = el("div", (await api("notes", pick)).text); t.id = "text"; sheet("📒 Конспект", t); }
   catch (e) { sheet("Конспект", el("p", e.message)); }
 }
+function home() {
+  $("#banner").hidden = true;
+  const hello = el("div", "Привет! Мы создали бота для обучения. Этот бот поможет тебе разобраться в темах, которые ты не понял. Попрошу тебя указывать нам на наши ошибки — мы их исправим. А также предлагай свои идеи нам в чате с ботом.", "hello");
+  const next = el("div","","hello list");
+  next.append(el("h3","Где ты остановился"));
+  if (!S.recent.length) next.append(el("p","Пока нет начатых тем. Выбери класс сверху 👆"));
+  S.recent.forEach(r => next.append(el("button", `${r.grade} кл. · ${r.subject}: ${r.topic} — ${r.done}/${r.total}`, "", () => {
+    pick = {grade:r.grade, subject:r.subject, topic:r.topic};
+    sessionStorage.setItem("pick", JSON.stringify(pick)); render();
+  })));
+  $("#path").replaceChildren(hello, next);
+}
 function render() {
   header();
-  if (!pick) return;
+  if (!pick) return home();
   const {grade, subject} = pick;
   const topic = typeof pick.topic === "number" ? S.catalog[grade][subject][pick.topic] : pick.topic;
   const banner = $("#banner");
@@ -160,9 +186,73 @@ function render() {
     node.append(b); path.append(node);
     if (step) open = open && done >= count;
   });
-  const notes = el("div","","node"), nb = el("button", "📒", "", openNotes);
-  nb.disabled = !open; nb.title = "Конспект темы"; notes.append(nb); path.append(notes);
+  [["📝", "Тест по теме", openTest], ["📒", "Конспект темы", openNotes]].forEach(([icon, title, click]) => {
+    const node = el("div","","node"), b = el("button", icon, "", click);
+    b.disabled = !open; b.title = title; node.append(b); path.append(node);
+  });
 }
+async function openTest() {
+  const where = {...pick};
+  sheet("Секунду…", el("p","Составляю тест"));
+  try {
+    const {tasks, need} = await api("topic_test", where);
+    const inputs = tasks.map(() => { const i = el("input"); i.placeholder = "Ответ"; i.style.width = "100%"; return i; });
+    const total = el("h3"), send = el("button","Сдать тест","on", async () => {
+      send.disabled = true; total.textContent = "Проверяю…";
+      try {
+        const r = await api("topic_test_check", {...where, answers: inputs.map(i => i.value)});
+        const marks = r.results.map((ok, n) => `${n+1}${ok ? "✅" : "❌"}`).join(" ");
+        if (r.passed) confetti(60);
+        sheet(r.passed ? "Тест сдан! 🎉" : "Пока не сдан", el("p", `${r.score} из ${r.total}: ${marks}`),
+          el("button", r.passed ? "📒 Открыть конспект" : "Пройти ещё раз", "on", r.passed ? openNotes : openTest));
+        refresh();
+      } catch (e) { total.textContent = e.message; send.disabled = false; }
+    });
+    sheet("Тест по теме", el("p", `Нужно ${need} верных из ${tasks.length}`),
+      ...tasks.map((q, n) => { const d = el("div","","card"); d.append(el("p", `${n+1}. ${q}`), inputs[n]); return d; }), send, total);
+  } catch (e) { sheet("Тест", el("p", e.message)); }
+}
+async function refresh() {
+  try { S = await api("state"); render(); } catch (e) {}
+}
+async function openClan(action) {
+  try {
+    const c = await api("clan", action || {});
+    Object.assign(S, {coins: c.coins}); header();
+    if (!c.clan) {
+      const name = el("input"), msg = el("p"); name.placeholder = "Название клана"; name.maxLength = 30;
+      return sheet("Клан", el("p", `Создать клан стоит ${c.price} монет. У тебя ${c.coins}.`), name,
+        el("button","Создать","on", () => name.value.trim() ? openClan({create: name.value}) : msg.textContent = "Придумай название"), msg,
+        el("p","Вступить в клан друга можно бесплатно по его ссылке."));
+    }
+    const rows = c.members.map((x, n) => el("p", `${n+1}. ${x.name}${x.me ? " (ты)" : ""} · сегодня +${x.today} · всего ${x.xp} опыта`));
+    const parts = [el("p", `${c.members.length} из ${c.size}. Каждый день за 1–3 место: ${c.prizes.join(", ")} монет.`), ...rows];
+    if (c.link) {
+      const link = el("input"); link.value = c.link; link.readOnly = true; link.style.width = "100%";
+      parts.push(el("p","Ссылка для друзей (видишь только ты):"), link, el("button","Скопировать","on", () => { link.select(); try { navigator.clipboard.writeText(c.link); } catch (e) { document.execCommand("copy"); } }));
+    }
+    const leave = el("button", c.owner ? "Распустить клан" : "Выйти из клана", "", () => {
+      if (leave.dataset.sure) return openClan({leave: true});
+      leave.dataset.sure = 1; leave.textContent = "Точно? Нажми ещё раз";
+    });
+    sheet("🛡️ " + c.clan, ...parts, leave);
+  } catch (e) { sheet("Клан", el("p", e.message), el("button","Назад","", () => openClan())); }
+}
+async function openPet(action) {
+  try {
+    const p = await api("pet", action || {});
+    S.coins = p.coins; S.animal = p.animal; header();
+    const choose = el("div","","row");
+    choose.append(...Object.keys(PETS).map(k => el("button", PETS[k][0], k === p.animal ? "on" : "", () => openPet({choose: k}))));
+    if (!p.animal) return sheet("Выбери питомца", choose);
+    const kg = g => (g / 1000).toLocaleString("ru-RU", {maximumFractionDigits: 1}) + " кг";
+    const face = el("div", PETS[p.animal][0], action && action.feed ? "win" : "pet");
+    sheet("🐾 Питомец", face, el("h2", kg(p.grams)), el("p", `Можно откормить до ${kg(p.max)} · монет: ${p.coins}`),
+      el("button", `🍖 Корм: +${p.portion} г за ${p.price} монеты`, "on", () => openPet({feed: true})), el("p","Сменить питомца:"), choose);
+  } catch (e) { sheet("Питомец", el("p", e.message), el("button","Назад","", () => openPet())); }
+}
+$("#clan").onclick = () => S && openClan();
+$("#pet").onclick = () => S && openPet();
 async function openStep(step) {
   const where = {...pick, step};
   sheet("Секунду…", el("p","Нейросеть готовит урок"));
@@ -185,7 +275,7 @@ function showTask(where, tasks, done, pics = []) {
         const level = S.level;
         Object.assign(S, r.state); render();
         sheet(PETS[S.pet][1], el("div", PETS[S.pet][0], "win"),
-          el("p", r.comment), el("p", r.gained ? `+${r.gained} опыта ⚡` : "", "pop"),
+          el("p", r.comment), el("p", r.coins_gained ? "+1 монета 🪙" : ""), el("p", r.gained ? `+${r.gained} опыта ⚡` : "", "pop"),
           el("p", S.level > level ? `Новый уровень: ${S.level}! 🎆` : ""),
           el("button","Дальше","on", () => showTask(where, tasks, [...done, i], pics)));
         confetti(40);
@@ -193,7 +283,7 @@ function showTask(where, tasks, done, pics = []) {
     } catch (e) { msg.textContent = e.message; send.disabled = false; }
   });
   btns.append(send, el("button","✏️ Решить на холсте","", () => {
-    location.href = "canvas_app.html?" + new URLSearchParams({...where, i, q: tasks[i]}) + location.hash;
+    sessionStorage.setItem("back", 1); location.href = "canvas_app.html?" + new URLSearchParams({...where, i, q: tasks[i]}) + location.hash;
   }));
   const pic = pics[i] || {};
   sheet(`Пример ${i+1} из ${tasks.length}`, el("div", pic.emoji || "🧠", "task-em"), picture(pic.svg), el("p", tasks[i]), input, btns, msg,
@@ -286,6 +376,19 @@ async function openHistory() {
       `${new Date(x.time * 1000).toLocaleDateString("ru-RU")} · ${x.kind}, ${x.grade} кл., ${x.subject}: ${x.score} из ${x.total}`)) : [el("p","Пока нет решённых вариантов")]));
   } catch (e) { sheet("Не получилось", el("p", e.message)); }
 }
+function backgrounds() {
+  const row = el("div","","row");
+  row.append(...[["black","⚫ Чёрный"],["cat","🐱 Котёнок"],["hamster","🐹 Хомяк"],["parrot","🦜 Попугай"]].map(([key, name]) =>
+    el("button", name, S.bg === key ? "on" : "", () => { S.bg = key; header(); menu(); api("background", {bg: key}).catch(() => {}); })));
+  return row;
+}
+// в полночь по местному времени огонёк гаснет
+function midnight() {
+  const next = new Date(); next.setHours(24, 0, 1, 0);
+  setTimeout(() => { refresh(); midnight(); }, next - Date.now());
+}
+midnight();
+document.addEventListener("visibilitychange", () => { if (!document.hidden && S) refresh(); });
 function menu() {
   const bar = el("div"); bar.id = "xp";
   const fill = el("i"); fill.style.width = (S.need ? 100 * S.into / S.need : 100) + "%"; bar.append(fill);
@@ -295,7 +398,7 @@ function menu() {
   pets.append(...Object.keys(PETS).map(p => el("button", PETS[p][0], p === S.pet ? "on" : "", () => { S.pet = p; save(); })));
   sheet("Меню", el("p", S.persistent ? "" : "⚠️ Диск не подключён: опыт сотрётся при обновлении бота."), el("h2", `Уровень ${S.level}`), bar,
     el("p", S.need ? `${S.into} / ${S.need} опыта (всего ${S.xp})` : "Максимальный уровень!"),
-    el("p","Цвет кружков"), dots, el("p","Помощник"), pets,
+    el("p","Фон"), backgrounds(), el("p","Цвет кружков"), dots, el("p","Помощник"), pets,
     list(["🔁 Работа над ошибками", "📊 Мои пробники", "⚠️ Пожаловаться на ошибку"], (_, n) => [openMistakes, openHistory, complain][n]()));
 }
 $("#menu").onclick = () => S && menu();

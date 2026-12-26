@@ -3,6 +3,7 @@ import base64
 import html
 import os
 import sqlite3
+import time
 import traceback
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -24,10 +25,11 @@ _CUSTOM = os.getenv("CANVAS_WEBAPP_URL", "")
 BASE_URL = _CUSTOM.rsplit("/", 1)[0] if _CUSTOM and "example.com" not in _CUSTOM else f"https://{_DOMAIN}"
 DB_PATH = os.getenv("BOT_DB_PATH") or os.path.join(os.getenv("RAILWAY_VOLUME_MOUNT_PATH", ""), "ucheb8_tutor.db")
 os.environ["BOT_DB_PATH"] = DB_PATH
-VERSION = "v=7"
+VERSION = "v=8"
 
 import study_map  # noqa: E402  (после BOT_DB_PATH)
 import extras  # noqa: E402
+import game  # noqa: E402
 import rooms  # noqa: E402
 
 NSK = ZoneInfo("Asia/Novosibirsk")
@@ -237,14 +239,14 @@ CANVAS_HTML = """<!DOCTYPE html>
     sendBtn.onclick = async () => {
       if (!strokes.length) { alert("Сначала нарисуй решение"); return; }
       paint();
-      const body = { initData: (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initData) || "", image: canvas.toDataURL("image/jpeg", 0.7) };
+      const body = { tz: -new Date().getTimezoneOffset(), initData: (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initData) || "", image: canvas.toDataURL("image/jpeg", 0.7) };
       for (const k of ["grade", "subject", "topic", "step", "i", "lab"]) if (params.has(k)) body[k] = params.get(k);
       sendBtn.disabled = true; sendBtn.textContent = "Проверяю…";
       try {
         const r = await fetch("api/answer", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
         const j = await r.json();
         if (!r.ok) throw new Error(j.error);
-        alert((j.correct ? "🎉 Молодец! " : "Пока не так. ") + j.comment + (j.gained ? " +" + j.gained + " опыта" : ""));
+        alert((j.correct ? "🎉 Молодец! " : "Пока не так. ") + j.comment + (j.gained ? " +" + j.gained + " опыта ⚡" : "") + (j.coins_gained ? " +1 монета 🪙" : ""));
         if (j.correct && params.get("q")) location.href = "study_app.html" + location.hash;
       } catch (e) { alert(e.message || "Не получилось отправить"); }
       sendBtn.disabled = false; sendBtn.textContent = "✅ Проверить";
@@ -352,7 +354,8 @@ def apps_keyboard() -> InlineKeyboardMarkup:
         [web_button("✏️ Холст", f"canvas_app.html?{VERSION}")],
         [web_button("👥 Общий холст", f"room.html?mode=pair&{VERSION}"),
          web_button("⚔️ Дуэль", f"room.html?mode=duel&{VERSION}")],
-        [InlineKeyboardButton(text="⚠️ Пожаловаться на ошибку", callback_data="report")],
+        [InlineKeyboardButton(text="💡 Идеи для бота", callback_data="idea"),
+         InlineKeyboardButton(text="⚠️ Ошибка", callback_data="report")],
     ])
 
 
@@ -390,16 +393,31 @@ async def ask_gemini(prompt: str, system_prompt: str = "") -> str:
 
 
 TUTOR_SYSTEM = (
+    study_map.EDU_ONLY +
     "Ты репетитор. На фото школьное задание. ГЛАВНОЕ ПРАВИЛО: пока ученик сам не получил ответ, "
     "ты никогда не называешь ни ответ, ни промежуточные результаты, не подставляешь числа в формулы за него "
     "и не решаешь похожий пункт вместо него — даже если он говорит «не знаю», «сдаюсь», «скажи ответ» или настаивает. "
     "В таком случае дай подсказку поменьше: напомни определение или формулу в буквах и спроси один простой вопрос. "
     "Каждое сообщение: не длиннее 3 предложений и ровно один вопрос. По-русски, без Markdown и LaTeX. "
     "Только когда ученик сам назвал верный ответ, похвали, повтори ответ, кратко перескажи его решение "
-    "и напиши в самом конце [ГОТОВО]. Если на фото нет задания, скажи об этом и напиши [ГОТОВО]."
+    "и напиши в самом конце [ГОТОВО]. Если на фото не учебное задание или его нет, скажи об этом и напиши [ГОТОВО]."
 )
 tutor_sessions: dict[int, list] = {}
 waiting_report: set[int] = set()
+waiting_idea: set[int] = set()
+LIMIT_SECONDS = 30
+last_request: dict[int, float] = {}
+
+
+async def too_fast(message: Message, user_id: int) -> bool:
+    """Не чаще одного вопроса в 30 секунд."""
+    now = time.monotonic()
+    left = LIMIT_SECONDS - (now - last_request.get(user_id, -LIMIT_SECONDS))
+    if left > 0:
+        await message.answer(f"Подожди ещё {int(left) + 1} с: можно один вопрос в {LIMIT_SECONDS} секунд.")
+        return True
+    last_request[user_id] = now
+    return False
 
 
 async def tutor_step(message: Message, user_id: int, parts: list) -> None:
@@ -440,7 +458,12 @@ async def cmd_start(message: Message) -> None:
     ensure_user(u)
     tutor_sessions.pop(u.id, None)
     waiting_report.discard(u.id)
+    waiting_idea.discard(u.id)
+    game.player(u.id, u.first_name or "")
     args = (message.text or "").split(maxsplit=1)
+    if len(args) == 2 and args[1].startswith("clan_"):
+        await message.answer(game.join_clan(u.id, args[1][5:]), reply_markup=apps_keyboard())
+        return
     if len(args) == 2 and args[1].startswith("pair_"):
         if rooms.join_room(args[1][5:], u.id, (u.first_name or "Друг")[:30]):
             await message.answer("Ты в паре! Открывай «Общий холст» или «Дуэль».", reply_markup=apps_keyboard())
@@ -467,6 +490,22 @@ async def open_apps(message: Message) -> None:
 @dp.message(Command("myid"))
 async def cmd_myid(message: Message) -> None:
     await message.answer(f"Твой ID: {message.from_user.id}")
+
+
+@dp.callback_query(F.data == "idea")
+async def cb_idea(call: CallbackQuery) -> None:
+    await call.answer()
+    waiting_report.discard(call.from_user.id)
+    waiting_idea.add(call.from_user.id)
+    await call.message.answer("Напиши свою идею одним сообщением. Или напиши «отмена».")
+
+
+@dp.message(Command("ideas"))
+async def cmd_ideas(message: Message) -> None:
+    if str(message.from_user.id) != os.getenv("ADMIN_ID", ""):
+        await message.answer("Эта команда только для автора бота.")
+        return
+    await message.answer(extras.ideas_list()[:4000])
 
 
 @dp.message(Command("report"))
@@ -520,6 +559,8 @@ async def cb_time(call: CallbackQuery) -> None:
 
 @dp.message(F.photo)
 async def handle_photo(message: Message) -> None:
+    if await too_fast(message, message.from_user.id):
+        return
     buffer = await message.bot.download(message.photo[-1])
     image = base64.b64encode(buffer.read()).decode()
     tutor_sessions.pop(message.from_user.id, None)
@@ -555,7 +596,14 @@ async def handle_text(message: Message) -> None:
     if message.text.startswith("/"):
         return
     ensure_user(u)
-    if u.id in waiting_report:
+    if u.id in waiting_idea:
+        waiting_idea.discard(u.id)
+        if message.text.strip().lower() == "отмена":
+            await message.answer("Отменил.")
+            return
+        await extras.idea(u.id, u.first_name or "", message.text, send_message)
+        await message.answer("Спасибо! Идея записана 💡")
+    elif u.id in waiting_report:
         waiting_report.discard(u.id)
         if message.text.strip().lower() == "отмена":
             await message.answer("Отменил.")
@@ -565,8 +613,10 @@ async def handle_text(message: Message) -> None:
     elif u.id in tutor_sessions:
         await tutor_step(message, u.id, [{"text": message.text}])
     else:
+        if await too_fast(message, u.id):
+            return
         reply = await ask_gemini(message.text, "Ты дружелюбный репетитор для школьника 7–11 класса. "
-                                 "Объясняй по-русски кратко и по шагам, без Markdown и LaTeX.")
+                                 "Объясняй по-русски кратко и по шагам, без Markdown и LaTeX. " + study_map.EDU_ONLY)
         await message.answer(reply, reply_markup=InlineKeyboardMarkup(inline_keyboard=[
             [web_button("📚 Порешать в карте уроков", f"study_app.html?{VERSION}")]]))
 
@@ -576,6 +626,11 @@ async def reminder_loop(bot: Bot) -> None:
     while True:
         try:
             now = datetime.now(NSK)
+            for user_id, place, prize in game.payouts():
+                try:
+                    await bot.send_message(user_id, f"🛡️ Вчера ты занял {place} место в клане: +{prize} монет 🪙")
+                except Exception as exc:
+                    print(f"Награда без сообщения: {type(exc).__name__}", flush=True)
             today, clock = now.strftime("%Y-%m-%d"), now.strftime("%H:%M")
             for (user_id,) in db("SELECT user_id FROM users WHERE reminders_enabled=1 AND remind_time=? "
                                  "AND IFNULL(reminded_on,'')<>?", (clock, today)):
