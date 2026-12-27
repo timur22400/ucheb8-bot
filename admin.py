@@ -1,4 +1,4 @@
-"""Панель создателя: монеты, опыт, вес питомца, энергия, бесплатный доступ и права."""
+"""Панель создателя: монеты, опыт, вес питомца, энергия и права."""
 import os
 
 import game
@@ -26,7 +26,7 @@ def card(user_id):
     grams = game.pet_state(user_id)["grams"] if pet else 0
     return {"id": user_id, "name": nick or name, "coins": data["coins"], "xp": m.state_of(user_id)["xp"],
             "pet": pet, "kg": grams / 1000, "energy": data["energy"], "infinite": data["infinite"],
-            "free": data["free"], "admin": bool(admin) or is_owner(user_id), "owner": is_owner(user_id)}
+            "admin": bool(admin) or is_owner(user_id), "owner": is_owner(user_id)}
 
 
 def handle(user_id, body):
@@ -58,8 +58,8 @@ def handle(user_id, body):
         grams = int(_number(body["value"], low / 1000, high / 1000) * 1000)
         m.query("INSERT OR IGNORE INTO pet_food (user_id, pet, grams) VALUES (?,?,?)", (target, pet, grams))
         m.query("UPDATE pet_food SET grams=? WHERE user_id=? AND pet=?", (grams, target, pet))
-    elif action in ("infinite", "free"):
-        m.query(f"UPDATE players SET {action}=? WHERE user_id=?", (int(body["on"] is True), target))
+    elif action == "infinite":
+        m.query("UPDATE players SET infinite=? WHERE user_id=?", (int(body["on"] is True), target))
     elif action == "admin":
         # раздавать и забирать панель может только сам создатель, чтобы её не отобрали
         if not is_owner(user_id):

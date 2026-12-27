@@ -36,7 +36,8 @@ NSK = ZoneInfo("Asia/Novosibirsk")
 
 
 def db(sql: str, args: tuple = ()) -> list:
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(DB_PATH, timeout=10)
+    conn.execute("PRAGMA synchronous=NORMAL")
     try:
         with conn:
             return conn.execute(sql, args).fetchall()
@@ -171,12 +172,10 @@ CANVAS_HTML = """<!DOCTYPE html>
       ctx.lineWidth = 1;
       const startX = ((panX % step) + step) % step;
       const startY = ((panY % step) + step) % step;
-      for (let x = startX; x < window.innerWidth; x += step) {
-        ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, window.innerHeight); ctx.stroke();
-      }
-      for (let y = startY; y < window.innerHeight; y += step) {
-        ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(window.innerWidth, y); ctx.stroke();
-      }
+      ctx.beginPath();
+      for (let x = startX; x < window.innerWidth; x += step) { ctx.moveTo(x, 0); ctx.lineTo(x, window.innerHeight); }
+      for (let y = startY; y < window.innerHeight; y += step) { ctx.moveTo(0, y); ctx.lineTo(window.innerWidth, y); }
+      ctx.stroke();
       ctx.restore();
     }
     function toWorld(clientX, clientY) {
@@ -226,6 +225,31 @@ CANVAS_HTML = """<!DOCTYPE html>
       drawGrid();
       ctx.drawImage(layer, 0, 0, w, h);
     }
+    // на проверку уходит только сам рисунок без клеток и пустых полей: так быстрее и понятнее нейросети
+    function snapshot() {
+      const xs = [], ys = [];
+      for (const s of strokes) {
+        if (s.tool === "eraser" || !s.points.length) continue;
+        let points = s.points;
+        if (s.tool === "compass" && points.length >= 2) {
+          const c = points[0], e = points[points.length - 1], r = Math.hypot(e.x - c.x, e.y - c.y);
+          points = [{ x: c.x - r, y: c.y - r }, { x: c.x + r, y: c.y + r }];
+        }
+        for (const p of points) { xs.push(p.x * scale + panX); ys.push(p.y * scale + panY); }
+      }
+      if (!xs.length) { xs.push(0, 100); ys.push(0, 100); }
+      const x = Math.min(...xs) - 24, y = Math.min(...ys) - 24;
+      const w = Math.max(...xs) + 24 - x, h = Math.max(...ys) + 24 - y;
+      const k = Math.min(1.5, 1000 / Math.max(w, h));
+      const sheet = document.createElement("canvas"), pen = sheet.getContext("2d");
+      sheet.width = Math.ceil(w * k); sheet.height = Math.ceil(h * k);
+      pen.setTransform(k, 0, 0, k, -x * k, -y * k);
+      for (const s of strokes) drawStrokeItem(pen, s);
+      pen.setTransform(1, 0, 0, 1, 0, 0);
+      pen.globalCompositeOperation = "destination-over";
+      pen.fillStyle = "#fff"; pen.fillRect(0, 0, sheet.width, sheet.height);
+      return sheet.toDataURL("image/jpeg", 0.7);
+    }
     function commit(s) {
       strokes.push(s);
       if (readyKey) drawStrokeItem(base, s);
@@ -247,7 +271,7 @@ CANVAS_HTML = """<!DOCTYPE html>
     function face(state) {
       const kind = state.animal || state.pet, box = document.getElementById("panel-face");
       const stage = (state.stages || {})[kind] || 0, img = document.createElement("img");
-      img.src = kind === "cat" && state.skin ? "skin/" + (stage ? "fat" + stage : state.skin) : "pet/" + kind + stage;
+      img.src = kind === "cat" && state.skin ? "skin/" + (stage && state.skin === "gray" ? "fat" + stage : state.skin) : "pet/" + kind + stage;
       box.replaceChildren(img);
       return kind;
     }
@@ -302,13 +326,12 @@ CANVAS_HTML = """<!DOCTYPE html>
     sendBtn.textContent = "✅ Проверить";
     sendBtn.onclick = async () => {
       if (!strokes.length) { show("Сначала нарисуй решение"); return; }
-      paint();
-      const body = { tz: -new Date().getTimezoneOffset(), initData: (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initData) || "", image: canvas.toDataURL("image/jpeg", 0.7) };
+      const body = { tz: -new Date().getTimezoneOffset(), initData: (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initData) || "", image: snapshot() };
       for (const k of ["grade", "subject", "topic", "step", "i", "lab"]) if (params.has(k)) body[k] = params.get(k);
       sendBtn.disabled = true; sendBtn.textContent = "Проверяю…";
       try {
         const j = await call("answer", body);
-        const rewards = (j.gained ? " +" + j.gained + " опыта ⚡" : "") + (j.coins_gained ? " +1 монета 🪙" : "");
+        const rewards = (j.gained ? " +" + j.gained + " опыта ⚡" : "") + (j.coins_gained ? " +1 монета 🪙" : "") + (j.level_coins ? " · новый уровень: +" + j.level_coins + " монет 🪙" : "");
         const next = j.correct && params.get("q") ? () => {
           if (params.has("i")) { try { sessionStorage.removeItem(drawKey); } catch (e) {} reopen(null); }
           location.href = "study_app.html" + location.hash;
@@ -584,7 +607,13 @@ async def open_apps(message: Message) -> None:
 @dp.message(Command("admin"))
 async def cmd_admin(message: Message) -> None:
     if not game.is_admin(message.from_user.id):
-        await message.answer("Эта команда только для создателя бота.")
+        mine = message.from_user.id
+        if not os.getenv("ADMIN_ID", "").strip():
+            text = (f"Панель ещё не привязана. Твой ID: {mine}\n\nЕсли ты создатель: Railway → сервис бота → "
+                    f"Variables → New Variable, имя ADMIN_ID, значение {mine} → Deploy. Потом снова напиши /admin.")
+        else:
+            text = f"Эта команда только для создателя бота. Твой ID: {mine}, а в ADMIN_ID указан другой."
+        await message.answer(text)
         return
     await message.answer("Панель создателя:", reply_markup=InlineKeyboardMarkup(
         inline_keyboard=[[web_button("🛠 Открыть панель", f"admin.html?{VERSION}")]]))

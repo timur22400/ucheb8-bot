@@ -55,8 +55,17 @@ def level_info(xp: int) -> dict:
     return {"level": level, "xp": xp, "into": xp - low, "need": need}
 
 
+_schema = set()
+
+
 def db():
-    conn = sqlite3.connect(os.getenv("BOT_DB_PATH", "ucheb8_tutor.db"))
+    path = os.getenv("BOT_DB_PATH", "ucheb8_tutor.db")
+    fresh = path not in _schema or not os.path.exists(path)
+    conn = sqlite3.connect(path, timeout=10)
+    conn.execute("PRAGMA synchronous=NORMAL")  # не ждать диск после каждой мелкой записи
+    if not fresh:
+        return conn
+    conn.execute("PRAGMA journal_mode=WAL")
     conn.executescript(
         """
         CREATE TABLE IF NOT EXISTS map_done (user_id INTEGER, lesson TEXT, i INTEGER, PRIMARY KEY (user_id, lesson, i));
@@ -64,6 +73,7 @@ def db():
         CREATE TABLE IF NOT EXISTS map_prefs (user_id INTEGER PRIMARY KEY, color TEXT, pet TEXT);
         """
     )
+    _schema.add(path)
     return conn
 
 
@@ -102,8 +112,20 @@ class AIError(Exception):
     pass
 
 
+_http = (None, None)
+
+
+def http():
+    """Одно соединение на все запросы: не тратим время на новое подключение каждый раз."""
+    global _http
+    loop = asyncio.get_running_loop()
+    if _http[0] is not loop or _http[1].closed:
+        _http = (loop, aiohttp.ClientSession())
+    return _http[1]
+
+
 async def gemini(prompt: str = "", as_json: bool = False, image_b64: str = "", contents=None, system: str = "",
-                 temperature: float | None = None, smart: bool = False):
+                 temperature: float | None = None, smart: bool = False, timeout: int = 60):
     key = os.getenv("GEMINI_API_KEY", "")
     if not key:
         raise AIError("На сервере не задан GEMINI_API_KEY")
@@ -120,23 +142,28 @@ async def gemini(prompt: str = "", as_json: bool = False, image_b64: str = "", c
     if temperature is not None:
         payload.setdefault("generationConfig", {})["temperature"] = temperature
     status = 0
-    # при перегрузке повторяем, последняя попытка — на запасной модели
-    models = (SMART_MODEL, MODEL, MODEL, FALLBACK_MODEL) if smart else (MODEL, MODEL, MODEL, FALLBACK_MODEL)
+    # при перегрузке сразу пробуем запасную модель, паузы между попытками короткие
+    models = (SMART_MODEL if smart else MODEL, FALLBACK_MODEL, MODEL, FALLBACK_MODEL)
     for attempt, model in enumerate(models):
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        started = time.monotonic()
         try:
-            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60)) as session:
-                async with session.post(url, json=payload, headers={"x-goog-api-key": key}) as resp:
-                    status = resp.status
-                    data = await resp.json(content_type=None) if status == 200 else None
+            async with http().post(url, json=payload, headers={"x-goog-api-key": key},
+                                   timeout=aiohttp.ClientTimeout(total=timeout)) as resp:
+                status = resp.status
+                data = await resp.json(content_type=None) if status == 200 else None
+            spent = time.monotonic() - started
+            if status != 200 or spent > 8:  # видно в логах, из-за чего тормозит
+                print(f"Gemini {model}: код {status}, {spent:.1f} с", flush=True)
             if status == 200:
                 text = "".join(p.get("text", "") for p in data["candidates"][0]["content"]["parts"]).strip()
                 return json.loads(text) if as_json else text
-            if status not in (429, 500, 503) and model == MODEL:
+            if status in (400, 401, 403):
                 break
-        except (aiohttp.ClientError, asyncio.TimeoutError, KeyError, IndexError, ValueError):
-            pass
-        await asyncio.sleep(2 * (attempt + 1))
+        except (aiohttp.ClientError, asyncio.TimeoutError, KeyError, IndexError, ValueError) as exc:
+            print(f"Gemini {model}: {type(exc).__name__}, {time.monotonic() - started:.1f} с", flush=True)
+        if attempt < len(models) - 1:
+            await asyncio.sleep((0.3, 1.5, 3)[attempt])
     print(f"Gemini не ответил, код {status}", flush=True)
     raise AIError("Нейросеть не отвечает, попробуй через минуту.")
 
@@ -302,7 +329,7 @@ async def check(task_q, task_a, answer="", image=""):
         "Если неверно, дай короткую подсказку, не называя ответ. "
         "В comment не пиши, верен ответ или нет: это уже показано ученику. Пиши грамотным русским языком и проверь каждое слово. "
         'Верни только JSON {"correct": true или false, "comment": "1–3 предложения по-русски"}.',
-        as_json=True, image_b64=image, temperature=0.2)
+        as_json=True, image_b64=image, temperature=0.2, timeout=30)
     if not isinstance(res, dict):
         raise AIError("Не получилось проверить. Отправь ещё раз.")
     return res.get("correct") is True, str(res.get("comment", ""))
@@ -451,7 +478,9 @@ def setup_routes(app: web.Application, bot_token: str, free_task, send_message=N
                 query("INSERT OR IGNORE INTO map_done VALUES (?,?,?)", (user_id, key, i))
                 gained = XP_PER_EXAMPLE
             coins = game.reward(user_id, f"{key}|{i}", gained)
-        return {"correct": ok, "comment": comment, "gained": gained, "coins_gained": coins, "state": {**state_of(user_id), **game.info(user_id)}}
+        level_coins = game.level_bonus(user_id)
+        return {"correct": ok, "comment": comment, "gained": gained, "coins_gained": coins, "level_coins": level_coins,
+                "state": {**state_of(user_id), **game.info(user_id)}}
 
     async def hint(user_id, body):
         data, _ = await get_lesson(user_id, body)
@@ -593,7 +622,7 @@ def setup_routes(app: web.Application, bot_token: str, free_task, send_message=N
 
     async def skin(request):
         name = request.match_info["name"]
-        if name not in ("gray", "fat1", "fat2", "fat3", "fat4"):
+        if name not in (*game.SKINS, "fat1", "fat2", "fat3", "fat4"):
             raise web.HTTPNotFound()
         return web.FileResponse(Path(__file__).with_name(f"skin_{name}.jpg"), headers={"Cache-Control": "max-age=604800"})
 

@@ -10,11 +10,17 @@ FOOD_PRICE, FOOD_GRAMS = 2, 100
 # стартовый и наибольший вес в граммах
 PETS = {"cat": (500, 1_500_000), "parrot": (40, 1_000_000), "hamster": (50, 2_000_000)}
 BACKGROUNDS = ["black", "cat", "hamster", "parrot"]
-SKINS = {"cat": {"gray": "серость"}}
+# скины котика: price — цена в монетах, level — вместо покупки выдаётся за уровень
+SKINS = {
+    "gray": {"name": "Британская короткошёрстная", "price": 50},
+    "home": {"name": "Домашняя", "price": 100},
+    "metis": {"name": "Метис", "price": 200},
+    "fold": {"name": "Шотландская вислоухая", "level": 25},
+}
+LEVEL_COINS = 5
 ENERGY = 30
 ENERGY_GAIN, ENERGY_PERIOD, REFILL_PRICE = 15, 12 * 3600, 12
 TRANSFER_MIN, TRANSFER_MAX = 50, 250
-SKIN_PRICE = 16
 FAT_STEP, FAT_STAGES = 25_000, 4  # каждые 25 кг набранного веса кот становится толще
 SLIM_AFTER, SLIM_EVERY, SLIM_GRAMS = 12 * 3600, 6 * 3600, 500  # после 12 часов: −500 г за каждые 6 часов
 AWAKE_FROM, AWAKE_TO = 12, 23  # ночью (с 23:00 до 12:00) предупреждения и смерть не считаются
@@ -45,12 +51,15 @@ def init():
     for column, kind in (("skin", "TEXT DEFAULT ''"), ("fed_at", "REAL"), ("warned", "INTEGER DEFAULT 0"),
                          ("dead", "TEXT DEFAULT ''"), ("energy", "INTEGER DEFAULT 20"), ("energy_day", "TEXT"), ("code", "TEXT"),
                          ("nick", "TEXT"), ("nick_key", "TEXT"), ("lost", "INTEGER DEFAULT 0"), ("skin_owned", "INTEGER DEFAULT 0"),
+                         ("skins", "TEXT DEFAULT ''"), ("level_paid", "INTEGER"),
                          ("energy_at", "REAL"), ("warned_at", "REAL"), ("infinite", "INTEGER DEFAULT 0"),
                          ("free", "INTEGER DEFAULT 0"), ("admin", "INTEGER DEFAULT 0"), ("bonus_xp", "INTEGER DEFAULT 0")):
         if column not in have:
             m.query(f"ALTER TABLE players ADD COLUMN {column} {kind}")
             if column == "skin_owned":  # кто уже носит скин, у того он остаётся бесплатно
                 m.query("UPDATE players SET skin_owned=1 WHERE skin='gray'")
+            if column == "skins":  # купленный раньше скин остаётся у хозяина
+                m.query("UPDATE players SET skins='gray' WHERE skin_owned=1 OR skin='gray'")
     m.query("CREATE UNIQUE INDEX IF NOT EXISTS players_nick ON players(nick_key)")
     if "spent" not in {r[1] for r in m.query("PRAGMA table_info(pet_food)")}:
         m.query("ALTER TABLE pet_food ADD COLUMN spent INTEGER DEFAULT 0")
@@ -71,7 +80,7 @@ def change(sql, args=()):
 
 def player(user_id, name=""):
     init()
-    m.query("INSERT OR IGNORE INTO players (user_id, name) VALUES (?,?)", (user_id, name or "Ученик"))
+    m.query("INSERT OR IGNORE INTO players (user_id, name, level_paid) VALUES (?,?,1)", (user_id, name or "Ученик"))
     if name:
         m.query("UPDATE players SET name=? WHERE user_id=?", (name[:30], user_id))
 
@@ -126,7 +135,7 @@ def flag(user_id, column):
 
 def is_admin(user_id):
     player(user_id)
-    return str(user_id) == os.getenv("ADMIN_ID", "").strip() or flag(user_id, "admin")
+    return str(user_id) == os.getenv("ADMIN_ID", "").strip(" \"'") or flag(user_id, "admin")
 
 
 def has_energy(user_id):
@@ -170,10 +179,8 @@ def reward(user_id, key, xp=0):
     return 1
 
 
-def spend(user_id, price, free_ok=True):
-    """Списывает монеты и возвращает, сколько списано. При бесплатном доступе покупки даром."""
-    if free_ok and flag(user_id, "free"):
-        return 0
+def spend(user_id, price):
+    """Списывает монеты и возвращает, сколько списано."""
     if not change("UPDATE players SET coins=coins-? WHERE user_id=? AND coins>=?", (price, user_id, price)):
         raise m.AIError(f"Не хватает монет: нужно {price}")
     return price
@@ -185,14 +192,38 @@ def stages(user_id):
     return {pet: max(0, min(FAT_STAGES, (grams.get(pet, start) - start) // FAT_STEP)) for pet, (start, _) in PETS.items()}
 
 
+def level_bonus(user_id):
+    """+5 монет за каждый новый уровень; возвращает, сколько начислено сейчас."""
+    player(user_id)
+    level = m.state_of(user_id)["level"]
+    paid = m.query("SELECT level_paid FROM players WHERE user_id=?", (user_id,))[0][0]
+    if level == paid:
+        return 0
+    if paid is None:  # за уровни, набранные до появления награды, не платим
+        m.query("UPDATE players SET level_paid=? WHERE user_id=?", (level, user_id))
+    elif level > paid:
+        m.query("UPDATE players SET coins=coins+?, level_paid=? WHERE user_id=?",
+                (LEVEL_COINS * (level - paid), level, user_id))
+        return LEVEL_COINS * (level - paid)
+    return 0
+
+
+def owned_skins(user_id):
+    bought = m.query("SELECT skins FROM players WHERE user_id=?", (user_id,))[0][0] or ""
+    level = m.state_of(user_id)["level"]
+    return {k for k, v in SKINS.items() if k in bought.split(",") or ("level" in v and level >= v["level"])}
+
+
 def info(user_id):
     player(user_id)
+    level_bonus(user_id)
     starve(user_id)
-    coins, bg, pet, skin, dead, owned, nick = m.query(
-        "SELECT coins, bg, pet, skin, dead, skin_owned, nick FROM players WHERE user_id=?", (user_id,))[0]
+    coins, bg, pet, skin, dead, nick = m.query(
+        "SELECT coins, bg, pet, skin, dead, nick FROM players WHERE user_id=?", (user_id,))[0]
+    owned = owned_skins(user_id)
     count, lit, frozen = streak(user_id)
     return {"coins": coins, "bg": bg, "animal": pet, "skin": skin or "", "dead": dead or "",
-            "skin_owned": bool(owned), "skin_price": SKIN_PRICE, "stages": stages(user_id), "nick": nick or "",
+            "skins": [{"id": k, "owned": k in owned, **v} for k, v in SKINS.items()], "stages": stages(user_id), "nick": nick or "",
             "streak": count, "lit": lit, "frozen": frozen, **energy_state(user_id)}
 
 
@@ -201,7 +232,7 @@ def energy_state(user_id):
     at = m.query("SELECT energy_at FROM players WHERE user_id=?", (user_id,))[0][0]
     return {"energy": value, "energy_max": ENERGY, "energy_gain": ENERGY_GAIN, "refill_price": REFILL_PRICE,
             "energy_next": max(0, int(at + ENERGY_PERIOD - time.time())) if value < ENERGY else 0,
-            "infinite": flag(user_id, "infinite"), "free": flag(user_id, "free"), "admin": is_admin(user_id)}
+            "infinite": flag(user_id, "infinite"), "admin": is_admin(user_id)}
 
 
 # ---------- имена и перевод монет ----------
@@ -244,7 +275,7 @@ def transfer(user_id, body):
     if other == user_id:
         raise m.AIError("Себе переводить нельзя")
     amount = int(text)
-    spend(user_id, amount, free_ok=False)
+    spend(user_id, amount)
     m.query("UPDATE players SET coins=coins+? WHERE user_id=?", (amount, other))
     return {**state, **info(user_id), "sent": f"{name}: +{amount} монет"}, (other, f"💸 {sender} перевёл тебе {amount} монет 🪙")
 
@@ -261,6 +292,19 @@ def awake_hour(user_id, now):
     return hour if AWAKE_FROM <= hour < AWAKE_TO else None
 
 
+def awake_seconds(user_id, start, end):
+    """Сколько секунд между двумя моментами пришлось на дневное время ученика."""
+    if end <= start:
+        return 0
+    zone = timezone(timedelta(minutes=m.query("SELECT tz FROM players WHERE user_id=?", (user_id,))[0][0]))
+    day, total = datetime.fromtimestamp(start, zone).replace(hour=0, minute=0, second=0, microsecond=0), 0
+    while day.timestamp() < end:
+        low, high = day.replace(hour=AWAKE_FROM).timestamp(), day.replace(hour=AWAKE_TO).timestamp()
+        total += max(0, min(end, high) - max(start, low))
+        day += timedelta(days=1)
+    return total
+
+
 def starve(user_id, now=None):
     """Голодный питомец худеет, а через час после последнего предупреждения умирает."""
     now = now or time.time()
@@ -271,8 +315,8 @@ def starve(user_id, now=None):
     if fed is None:  # у тех, кто завёл питомца раньше, отсчёт начинается сейчас
         m.query("UPDATE players SET fed_at=?, warned=0, warned_at=NULL WHERE user_id=?", (now, user_id))
         return False
-    # вес не опускается ниже стартового
-    over = max(0, int((now - fed - SLIM_AFTER) // SLIM_EVERY))
+    # ночью питомец не худеет; вес не опускается ниже стартового
+    over = int(awake_seconds(user_id, fed + SLIM_AFTER, now) // SLIM_EVERY)
     if over > (lost or 0):
         m.query("UPDATE pet_food SET grams=MAX(?, grams-?) WHERE user_id=? AND pet=?",
                 (PETS[pet][0], SLIM_GRAMS * (over - (lost or 0)), user_id, pet))
@@ -352,11 +396,13 @@ def pet_action(user_id, body):
     starve(user_id)
     if "skin" in body:
         skin = body["skin"]
-        if skin and skin not in SKINS["cat"]:
+        if skin and skin not in SKINS:
             raise ValueError
-        if skin and not m.query("SELECT skin_owned FROM players WHERE user_id=?", (user_id,))[0][0]:
-            spend(user_id, SKIN_PRICE)
-            m.query("UPDATE players SET skin_owned=1 WHERE user_id=?", (user_id,))
+        if skin and skin not in owned_skins(user_id):
+            if "level" in SKINS[skin]:
+                raise m.AIError(f"Этот скин выдаётся за {SKINS[skin]['level']} уровень")
+            spend(user_id, SKINS[skin]["price"])
+            m.query("UPDATE players SET skins=IFNULL(skins,'') || ? WHERE user_id=?", ("," + skin, user_id))
         m.query("UPDATE players SET skin=? WHERE user_id=?", (skin, user_id))
     elif "choose" in body:
         pet = body["choose"]

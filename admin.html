@@ -77,8 +77,7 @@ function show(p) {
     numberRow("Сколько опыта", p, "xp", [["+ Добавить","green",1], ["− Убавить","red",-1]]),
     numberRow("Вес питомца, кг", p, "weight", [["Поставить","green",1]]));
   const rights = el("div","","box");
-  rights.append(el("h2","Доступ"), toggle("Бесконечная энергия", p, "infinite", p.infinite),
-    toggle("Бесплатный доступ навсегда", p, "free", p.free));
+  rights.append(el("h2","Доступ"), toggle("Бесконечная энергия", p, "infinite", p.infinite));
   if (!p.owner) rights.append(toggle("Панель создателя", p, "admin", p.admin));
   $("#card").replaceChildren(head, values, rights);
 }

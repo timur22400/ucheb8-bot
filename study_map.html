@@ -181,7 +181,7 @@ function home() {
 }
 function petSrc(kind, stage) {
   const n = stage === undefined ? (S.stages || {})[kind] || 0 : stage;
-  return kind === "cat" && S.skin ? "skin/" + (n ? "fat" + n : S.skin) : "pet/" + kind + n;
+  return kind === "cat" && S.skin ? "skin/" + (n && S.skin === "gray" ? "fat" + n : S.skin) : "pet/" + kind + n;
 }
 function petFace(kind, cls) {
   const d = el("div","", cls), img = el("img","", (S.stages || {})[kind] ? "skin fat" : "skin");
@@ -375,7 +375,7 @@ function battery() {
   const parts = [el("h2", S.infinite ? "🔋 ∞" : `🔋 ${S.energy} из ${S.energy_max}`),
     el("p", `Каждые 12 часов восстанавливается ${S.energy_gain}. Одна единица — один пример.`)];
   if (!S.infinite && S.energy < S.energy_max) parts.push(el("p", `Следующее восстановление через ${h} ч ${min} мин`),
-    el("button", `⚡ Восполнить всю энергию за ${S.free ? 0 : S.refill_price} монет`, "on", async () => {
+    el("button", `⚡ Восполнить всю энергию за ${S.refill_price} монет`, "on", async () => {
       try { Object.assign(S, await api("refill")); header(); battery(); }
       catch (e) { msg.textContent = e.message; }
     }));
@@ -384,7 +384,7 @@ function battery() {
 async function openPet(action) {
   try {
     const p = await api("pet", action || {});
-    Object.assign(S, {coins: p.coins, animal: p.animal, skin: p.skin, dead: p.dead, stages: p.stages, skin_owned: p.skin_owned}); header();
+    Object.assign(S, {coins: p.coins, animal: p.animal, skin: p.skin, dead: p.dead, stages: p.stages}); header();
     if (p.dead) return render();
     const choose = el("div","","row");
     choose.append(...petButtons(p.animal, k => openPet({choose: k})));
@@ -393,14 +393,19 @@ async function openPet(action) {
     const face = petFace(p.animal, action && action.feed ? "win" : "pet");
     const skins = el("div","","row");
     if (p.animal === "cat") {
-      const gray = el("button", p.skin_owned ? "Серость" : `Серость — ${p.skin_price} 🪙`, p.skin === "gray" ? "on" : "", () => {
-        if (!p.skin_owned && !gray.dataset.sure) { gray.dataset.sure = 1; gray.textContent = `Купить за ${p.skin_price} монет? Нажми ещё раз`; return; }
-        openPet({skin: "gray"});
+      const buttons = p.skins.map(s => {
+        const label = s.owned ? s.name : s.level ? `🔒 ${s.name} — за ${s.level} уровень` : `${s.name} — ${s.price} 🪙`;
+        const b = el("button", label, p.skin === s.id ? "on" : "", () => {
+          if (!s.owned && s.level) { b.textContent = `Откроется на ${s.level} уровне`; return; }
+          if (!s.owned && !b.dataset.sure) { b.dataset.sure = 1; b.textContent = `Купить за ${s.price} монет? Нажми ещё раз`; return; }
+          openPet({skin: s.id});
+        });
+        return b;
       });
-      skins.append(el("button","Обычный", p.skin ? "" : "on", () => openPet({skin: ""})), gray);
+      skins.append(el("button","Обычный", p.skin ? "" : "on", () => openPet({skin: ""})), ...buttons);
     }
     sheet("🐾 Питомец", face, el("h2", kg(p.grams)), el("p", `Можно откормить до ${kg(p.max)} · на рост потрачено: ${p.spent} 🪙`), hungerClock(p.fed_ago),
-      el("p", "После 12 часов без еды худеет на 500 г за каждые следующие 6 часов. Предупреждения приходят с 12:00 до 23:00, после 4-го остаётся 1 час."),
+      el("p", "После 12 часов без еды худеет на 500 г за каждые следующие 6 часов. Ночью, с 23:00 до 12:00, не худеет и не получает предупреждений. После 4-го предупреждения остаётся 1 час."),
       el("button", `🍖 Корм: +${p.portion} г за ${p.price} монеты`, "on", () => { unlockSound(); openPet({feed: true}); }), ...(p.animal === "cat" ? [el("p","Скин:"), skins] : []), el("p","Сменить питомца:"), choose);
     if (action && action.feed && p.animal === "cat") meow(p.grams / 1000);
   } catch (e) { sheet("Питомец", el("p", e.message), el("button","Назад","", () => openPet())); }
@@ -430,7 +435,7 @@ function showTask(where, tasks, done, pics = [], at) {
         const level = S.level;
         Object.assign(S, r.state); render();
         sheet(PETS[S.pet][1], petFace(S.pet, "win"),
-          el("p", r.comment), el("p", r.coins_gained ? "+1 монета 🪙" : ""), el("p", r.gained ? `+${r.gained} опыта ⚡` : "", "pop"),
+          el("p", r.comment), el("p", r.coins_gained ? "+1 монета 🪙" : ""), el("p", r.level_coins ? `Новый уровень! +${r.level_coins} монет 🪙` : "", "pop"), el("p", r.gained ? `+${r.gained} опыта ⚡` : "", "pop"),
           el("p", S.level > level ? `Новый уровень: ${S.level}! 🎆` : ""),
           el("button","Дальше","on", () => showTask(where, tasks, [...done, i], pics)));
         confetti(40);
