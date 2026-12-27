@@ -4,6 +4,7 @@ import json, os, time
 import study_map as m
 
 NEED_RIGHT = 2  # сколько похожих заданий подряд решить, чтобы ошибка закрылась
+MAX_MISTAKES = 10
 
 
 def init():
@@ -34,6 +35,9 @@ def add_mistake(user_id, subject, task):
     init()
     m.query("INSERT OR IGNORE INTO mistakes (user_id, subject, q, a) VALUES (?,?,?,?)", (user_id, subject, task["q"], task["a"]))
     m.query("UPDATE mistakes SET streak=0 WHERE user_id=? AND q=?", (user_id, task["q"]))
+    # в работе над ошибками не больше 10 самых свежих заданий
+    m.query("DELETE FROM mistakes WHERE user_id=? AND id NOT IN (SELECT id FROM mistakes WHERE user_id=? ORDER BY id DESC LIMIT ?)",
+            (user_id, user_id, MAX_MISTAKES))
 
 
 async def fix_task(user_id, body, send_message=None):
@@ -77,7 +81,7 @@ async def fix_task(user_id, body, send_message=None):
 
 def mistakes(user_id):
     init()
-    rows = m.query("SELECT id, subject, q, streak FROM mistakes WHERE user_id=? ORDER BY id DESC LIMIT 30", (user_id,))
+    rows = m.query("SELECT id, subject, q, streak FROM mistakes WHERE user_id=? ORDER BY id DESC LIMIT ?", (user_id, MAX_MISTAKES))
     return {"items": [{"id": r[0], "subject": r[1], "q": r[2], "streak": r[3]} for r in rows], "need": NEED_RIGHT}
 
 

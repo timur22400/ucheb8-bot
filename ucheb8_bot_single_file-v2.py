@@ -243,11 +243,12 @@ CANVAS_HTML = """<!DOCTYPE html>
     document.getElementById("tool-eraser").onclick = () => setTool("eraser");
     document.getElementById("btn-undo").onclick = () => { strokes.pop(); readyKey = ""; render(); };
     document.getElementById("btn-clear").onclick = () => { strokes = []; readyKey = ""; render(); };
-    const PETS = {cat: ["🐱", "Мур! Отлично!"], parrot: ["🦜", "Молодец! Мо-ло-дец!"], hamster: ["🐹", "Ура, у тебя получилось!"]};
+    const PETS = {cat: "Мур! Отлично!", parrot: "Молодец! Мо-ло-дец!", hamster: "Ура, у тебя получилось!"};
     function face(state) {
       const kind = state.animal || state.pet, box = document.getElementById("panel-face");
-      box.textContent = PETS[kind][0];
-      if (kind === "cat" && state.skin) { const img = document.createElement("img"); img.src = "skin/" + (state.fat ? "fat" + state.fat : state.skin); box.replaceChildren(img); }
+      const stage = (state.stages || {})[kind] || 0, img = document.createElement("img");
+      img.src = kind === "cat" && state.skin ? "skin/" + (stage ? "fat" + stage : state.skin) : "pet/" + kind + stage;
+      box.replaceChildren(img);
       return kind;
     }
     function show(text, then) {
@@ -269,11 +270,20 @@ CANVAS_HTML = """<!DOCTYPE html>
       } finally { clearTimeout(timer); }
     }
     const params = new URLSearchParams(location.search);
+    const drawKey = "draw" + location.search;
+    // рисунок по примеру сохраняется, пока ученик ходит посмотреть условие
+    function keep() { try { sessionStorage.setItem(drawKey, JSON.stringify(strokes)); } catch (e) {} }
+    function reopen(i) { try { sessionStorage.setItem("reopen", JSON.stringify({ step: +params.get("step"), i })); } catch (e) {} }
+    if (params.has("i")) { try { strokes = JSON.parse(sessionStorage.getItem(drawKey)) || []; } catch (e) {} }
     if (params.get("q")) {
       document.getElementById("hint").textContent = params.get("q");
       const back = document.createElement("button");
-      back.textContent = "⬅️ К урокам";
-      back.onclick = () => { location.href = "study_app.html" + location.hash; };
+      back.textContent = params.has("i") ? "⬅️ К примеру" : "⬅️ К урокам";
+      back.onclick = () => {
+        keep();
+        if (params.has("i")) reopen(+params.get("i"));
+        location.href = "study_app.html" + location.hash;
+      };
       document.getElementById("toolbar").prepend(back);
     }
     if (params.has("i")) {
@@ -299,11 +309,14 @@ CANVAS_HTML = """<!DOCTYPE html>
       try {
         const j = await call("answer", body);
         const rewards = (j.gained ? " +" + j.gained + " опыта ⚡" : "") + (j.coins_gained ? " +1 монета 🪙" : "");
-        const next = j.correct && params.get("q") ? () => { location.href = "study_app.html" + location.hash; } : null;
+        const next = j.correct && params.get("q") ? () => {
+          if (params.has("i")) { try { sessionStorage.removeItem(drawKey); } catch (e) {} reopen(null); }
+          location.href = "study_app.html" + location.hash;
+        } : null;
         if (j.state && params.has("i")) {
           // пример из карты уроков: питомец хвалит или поправляет
           const kind = j.state.animal || j.state.pet;
-          show((j.correct ? PETS[kind][1] + " " + j.comment : "Давай поправим. " + j.comment) + rewards + " · энергии осталось: " + j.state.energy + " 🔋", next);
+          show((j.correct ? PETS[kind] + " " + j.comment : "Давай поправим. " + j.comment) + rewards + " · энергии осталось: " + j.state.energy + " 🔋", next);
           face(j.state);
         } else {
           show((j.correct ? "🎉 Молодец! " : "Пока не так. ") + j.comment + rewards, next);
@@ -426,8 +439,10 @@ def web_button(text: str, page: str) -> InlineKeyboardButton:
     return InlineKeyboardButton(text=text, web_app=WebAppInfo(url=f"{BASE_URL}/{page}"))
 
 
-def apps_keyboard() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(inline_keyboard=[
+def apps_keyboard(user_id: int = 0) -> InlineKeyboardMarkup:
+    # кнопку панели видит только создатель и те, кому он её выдал
+    extra = [[web_button("🛠 Панель создателя", f"admin.html?{VERSION}")]] if user_id and game.is_admin(user_id) else []
+    return InlineKeyboardMarkup(inline_keyboard=extra + [
         [web_button("📚 Карта уроков", f"study_app.html?{VERSION}")],
         [web_button("✏️ Холст", f"canvas_app.html?{VERSION}")],
         [web_button("👥 Общий холст", f"room.html?mode=pair&{VERSION}"),
@@ -484,7 +499,7 @@ TUTOR_SYSTEM = (
 tutor_sessions: dict[int, list] = {}
 waiting_report: set[int] = set()
 waiting_idea: set[int] = set()
-LIMIT_SECONDS = 30
+LIMIT_SECONDS = 10
 last_request: dict[int, float] = {}
 
 
@@ -541,19 +556,19 @@ async def cmd_start(message: Message) -> None:
     game.player(u.id, u.first_name or "")
     args = (message.text or "").split(maxsplit=1)
     if len(args) == 2 and args[1].startswith("clan_"):
-        await message.answer(game.join_clan(u.id, args[1][5:]), reply_markup=apps_keyboard())
+        await message.answer(game.join_clan(u.id, args[1][5:]), reply_markup=apps_keyboard(u.id))
         return
     if len(args) == 2 and args[1].startswith("pair_"):
         if rooms.join_room(args[1][5:], u.id, (u.first_name or "Друг")[:30]):
-            await message.answer("Ты в паре! Открывай «Общий холст» или «Дуэль».", reply_markup=apps_keyboard())
+            await message.answer("Ты в паре! Открывай «Общий холст» или «Дуэль».", reply_markup=apps_keyboard(u.id))
         else:
-            await message.answer("Эта комната занята или закрыта. Попроси новую ссылку.", reply_markup=apps_keyboard())
+            await message.answer("Эта комната занята или закрыта. Попроси новую ссылку.", reply_markup=apps_keyboard(u.id))
         return
     await message.answer(
         f"Привет, {html.escape(u.first_name or 'друг')}! Задания теперь в карте уроков.\n"
         "Можно прислать фото задания или задать вопрос прямо сюда.",
         reply_markup=main_reply_keyboard())
-    await message.answer("Открывай:", reply_markup=apps_keyboard())
+    await message.answer("Открывай:", reply_markup=apps_keyboard(u.id))
 
 
 @dp.message(Command("pair", "next"))
@@ -562,8 +577,17 @@ async def cmd_start(message: Message) -> None:
 async def open_apps(message: Message) -> None:
     ensure_user(message.from_user)
     tutor_sessions.pop(message.from_user.id, None)
-    await message.answer("Всё здесь:", reply_markup=apps_keyboard())
+    await message.answer("Всё здесь:", reply_markup=apps_keyboard(message.from_user.id))
     await message.answer("Кнопки снизу обновлены.", reply_markup=main_reply_keyboard())
+
+
+@dp.message(Command("admin"))
+async def cmd_admin(message: Message) -> None:
+    if not game.is_admin(message.from_user.id):
+        await message.answer("Эта команда только для создателя бота.")
+        return
+    await message.answer("Панель создателя:", reply_markup=InlineKeyboardMarkup(
+        inline_keyboard=[[web_button("🛠 Открыть панель", f"admin.html?{VERSION}")]]))
 
 
 @dp.message(Command("myid"))
@@ -672,7 +696,7 @@ async def cb_tutor(call: CallbackQuery) -> None:
 async def cb_old(call: CallbackQuery) -> None:
     """Кнопки из старых сообщений."""
     await call.answer()
-    await call.message.answer("Эта кнопка устарела. Задания теперь в карте уроков.", reply_markup=apps_keyboard())
+    await call.message.answer("Эта кнопка устарела. Задания теперь в карте уроков.", reply_markup=apps_keyboard(call.from_user.id))
 
 
 @dp.message(F.text)
@@ -718,7 +742,7 @@ async def reminder_loop(bot: Bot) -> None:
                     print(f"Награда без сообщения: {type(exc).__name__}", flush=True)
             for user_id, text in game.hunger():
                 try:
-                    await bot.send_message(user_id, text, reply_markup=apps_keyboard())
+                    await bot.send_message(user_id, text, reply_markup=apps_keyboard(user_id))
                 except Exception as exc:
                     print(f"Про питомца не отправлено: {type(exc).__name__}", flush=True)
             today, clock = now.strftime("%Y-%m-%d"), now.strftime("%H:%M")
@@ -727,7 +751,7 @@ async def reminder_loop(bot: Bot) -> None:
                 db("UPDATE users SET reminded_on=? WHERE user_id=?", (today, user_id))
                 try:
                     await bot.send_message(user_id, "✏️ Время позаниматься! Открой холст или карту уроков и реши хотя бы один пример ⚡",
-                                           reply_markup=apps_keyboard())
+                                           reply_markup=apps_keyboard(user_id))
                 except Exception as exc:
                     print(f"Напоминание не отправлено: {type(exc).__name__}", flush=True)
         except Exception:

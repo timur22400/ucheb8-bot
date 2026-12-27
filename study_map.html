@@ -54,7 +54,9 @@ nav button{padding:12px 20px;font-weight:700;box-shadow:0 5px 0 #0008}
 #energy{font-size:20px;margin-left:14px}
 #fire.frozen{filter:none;opacity:1;text-shadow:0 0 14px #6cd4ff}
 .skin{width:150px;height:150px;border-radius:50%;object-fit:cover;vertical-align:middle}
-button .skin{width:28px;height:28px}
+button .skin{width:56px;height:56px}
+#ghost .skin{width:180px;height:180px}
+button.skin,#energy{cursor:pointer}
 .skin.fat{width:250px;height:auto;max-width:90%;border-radius:28px}
 #ghost{animation:vanish 3.5s forwards;font-size:120px;margin-top:30px}
 @keyframes vanish{30%{opacity:1}to{opacity:0;transform:translateY(-60px) scale(.6);filter:grayscale(1) blur(6px)}}
@@ -86,7 +88,7 @@ textarea{width:100%;min-height:120px;font:inherit;color:#fff;background:#222b30;
 <script>
 const tg = window.Telegram && Telegram.WebApp;
 if (tg) { tg.ready(); tg.expand(); tg.confirmClose(false); }
-const PETS = {cat:["🐱","Мур! Отлично!"], parrot:["🦜","Молодец! Мо-ло-дец!"], hamster:["🐹","Ура, у тебя получилось!"]};
+const PETS = {cat:["Кот","Мур! Отлично!"], parrot:["Попугай","Молодец! Мо-ло-дец!"], hamster:["Хомяк","Ура, у тебя получилось!"]};
 const $ = s => document.querySelector(s);
 let S, pick = location.hash.includes("tgWebAppData") && !sessionStorage.getItem("back") ? null : JSON.parse(sessionStorage.getItem("pick") || "null");
 sessionStorage.removeItem("back");
@@ -125,7 +127,7 @@ function header() {
   document.documentElement.style.setProperty("--c", S.color);
   $("#fire").replaceChildren(S.frozen ? "🧊 " : "🔥 ", el("b", String(S.streak)));
   $("#fire").className = S.lit ? "lit" : S.frozen ? "frozen" : "";
-  $("#energy").textContent = "🔋 " + S.energy;
+  $("#energy").textContent = "🔋 " + (S.infinite ? "∞" : S.energy);
   $("#coins").textContent = "🪙 " + S.coins;
   $("#bg").style.backgroundImage = S.bg === "black" ? "none" : `url(bg/${S.bg})`;
   if (S.bg === "black") $("#bg").style.backgroundColor = "#000"; else $("#bg").style.backgroundColor = "";
@@ -177,12 +179,22 @@ function home() {
   })));
   $("#path").replaceChildren(hello, next);
 }
+function petSrc(kind, stage) {
+  const n = stage === undefined ? (S.stages || {})[kind] || 0 : stage;
+  return kind === "cat" && S.skin ? "skin/" + (n ? "fat" + n : S.skin) : "pet/" + kind + n;
+}
 function petFace(kind, cls) {
-  const d = el("div", PETS[kind][0], cls);
-  if (kind === "cat" && S.skin) {
-    const img = el("img","", S.fat ? "skin fat" : "skin"); img.src = "skin/" + (S.fat ? "fat" + S.fat : S.skin); d.replaceChildren(img);
-  } else if (kind === "cat" && S.fat) d.style.fontSize = 64 + S.fat * 28 + "px";
+  const d = el("div","", cls), img = el("img","", (S.stages || {})[kind] ? "skin fat" : "skin");
+  img.src = petSrc(kind); img.alt = PETS[kind][0]; d.append(img);
   return d;
+}
+// кнопки выбора питомца с маленькими фото
+function petButtons(current, click) {
+  return Object.keys(PETS).map(k => {
+    const b = el("button","", k === current ? "on" : "", () => click(k)), img = el("img","","skin");
+    img.src = petSrc(k); img.alt = PETS[k][0]; b.append(img); b.title = PETS[k][0];
+    return b;
+  });
 }
 let mourning = false;
 function mourn() {
@@ -347,13 +359,35 @@ async function runSurprise() {
     tick();
   } catch (e) { sheet("Мини-тест", el("p", e.message), el("button","Ещё раз","on", runSurprise)); }
 }
+// счётчик времени без еды идёт прямо на экране
+function hungerClock(ago) {
+  const p = el("p"), start = Date.now() - ago * 1000;
+  const tick = () => {
+    const s = Math.floor((Date.now() - start) / 1000);
+    p.textContent = `Без еды: ${Math.floor(s / 3600)} ч ${Math.floor(s / 60) % 60} мин ${s % 60} с`;
+  };
+  tick();
+  const timer = setInterval(() => p.isConnected ? tick() : clearInterval(timer), 1000);
+  return p;
+}
+function battery() {
+  const msg = el("p"), h = Math.floor(S.energy_next / 3600), min = Math.ceil(S.energy_next % 3600 / 60);
+  const parts = [el("h2", S.infinite ? "🔋 ∞" : `🔋 ${S.energy} из ${S.energy_max}`),
+    el("p", `Каждые 12 часов восстанавливается ${S.energy_gain}. Одна единица — один пример.`)];
+  if (!S.infinite && S.energy < S.energy_max) parts.push(el("p", `Следующее восстановление через ${h} ч ${min} мин`),
+    el("button", `⚡ Восполнить всю энергию за ${S.free ? 0 : S.refill_price} монет`, "on", async () => {
+      try { Object.assign(S, await api("refill")); header(); battery(); }
+      catch (e) { msg.textContent = e.message; }
+    }));
+  sheet("Батарея", ...parts, msg);
+}
 async function openPet(action) {
   try {
     const p = await api("pet", action || {});
-    Object.assign(S, {coins: p.coins, animal: p.animal, skin: p.skin, dead: p.dead, fat: p.fat, skin_owned: p.skin_owned}); header();
+    Object.assign(S, {coins: p.coins, animal: p.animal, skin: p.skin, dead: p.dead, stages: p.stages, skin_owned: p.skin_owned}); header();
     if (p.dead) return render();
     const choose = el("div","","row");
-    choose.append(...Object.keys(PETS).map(k => el("button", PETS[k][0], k === p.animal ? "on" : "", () => openPet({choose: k}))));
+    choose.append(...petButtons(p.animal, k => openPet({choose: k})));
     if (!p.animal) return sheet("Выбери питомца", choose);
     const kg = g => (g / 1000).toLocaleString("ru-RU", {maximumFractionDigits: 1}) + " кг";
     const face = petFace(p.animal, action && action.feed ? "win" : "pet");
@@ -365,25 +399,26 @@ async function openPet(action) {
       });
       skins.append(el("button","Обычный", p.skin ? "" : "on", () => openPet({skin: ""})), gray);
     }
-    sheet("🐾 Питомец", face, el("h2", kg(p.grams)), el("p", `Можно откормить до ${kg(p.max)} · монет: ${p.coins}`),
-      el("p", `Без еды: ${p.hungry_hours} ч. После 12 часов без еды худеет на 200 г в час. Каждые 12 часов — предупреждение, после 4-го остаётся 1 час.`),
+    sheet("🐾 Питомец", face, el("h2", kg(p.grams)), el("p", `Можно откормить до ${kg(p.max)} · на рост потрачено: ${p.spent} 🪙`), hungerClock(p.fed_ago),
+      el("p", "После 12 часов без еды худеет на 500 г за каждые следующие 6 часов. Предупреждения приходят с 12:00 до 23:00, после 4-го остаётся 1 час."),
       el("button", `🍖 Корм: +${p.portion} г за ${p.price} монеты`, "on", () => { unlockSound(); openPet({feed: true}); }), ...(p.animal === "cat" ? [el("p","Скин:"), skins] : []), el("p","Сменить питомца:"), choose);
     if (action && action.feed && p.animal === "cat") meow(p.grams / 1000);
   } catch (e) { sheet("Питомец", el("p", e.message), el("button","Назад","", () => openPet())); }
 }
 $("#clan").onclick = () => S && openClan();
+$("#energy").onclick = () => S && refresh().then(battery);
 $("#pet").onclick = () => S && openPet();
-async function openStep(step) {
+async function openStep(step, at) {
   const where = {...pick, step};
   sheet("Секунду…", el("p","Нейросеть готовит урок"));
   try {
     const data = await api("lesson", where);
     if (step === 0) return sheet("Объяснение", ...data.cards.map(card), el("button","Понятно! 👍","on", () => $("#sheet").hidden = true));
-    showTask(where, data.tasks, data.done, data.pics);
+    showTask(where, data.tasks, data.done, data.pics, at);
   } catch (e) { sheet("Не получилось", el("p", e.message)); }
 }
-function showTask(where, tasks, done, pics = []) {
-  const i = tasks.findIndex((_, n) => !done.includes(n));
+function showTask(where, tasks, done, pics = [], at) {
+  const i = at != null && at < tasks.length && !done.includes(at) ? at : tasks.findIndex((_, n) => !done.includes(n));
   if (i < 0) return celebrate();
   const input = el("input"), msg = el("p"), btns = el("div","","row");
   input.placeholder = "Твой ответ";
@@ -537,12 +572,13 @@ function menu() {
   const save = () => { render(); menu(); api("prefs", {color:S.color, pet:S.pet}).catch(() => {}); };
   const dots = el("div","","row"), pets = el("div","","row");
   dots.append(...S.colors.map(c => { const b = el("button", c === S.color ? "✓" : "", "dot", () => { S.color = c; save(); }); b.style.background = c; b.style.padding = 0; return b; }));
-  pets.append(...Object.keys(PETS).map(p => el("button", PETS[p][0], p === S.pet ? "on" : "", () => { S.pet = p; save(); })));
+  pets.append(...petButtons(S.pet, p => { S.pet = p; save(); }));
   sheet("Меню", el("p", S.persistent ? "" : "⚠️ Диск не подключён: опыт сотрётся при обновлении бота."), el("h2", `Уровень ${S.level}`), el("p", `всего ${S.xp} опыта`), bar,
     el("p", S.need ? `${S.into} / ${S.need} опыта` : "Максимальный уровень!"),
     el("p","Фон"), backgrounds(), el("p","Цвет кружков"), dots, el("p","Помощник"), pets,
     el("button","💸 Перевести монеты","on", () => openTransfer()), " ",
     el("button",`✏️ Имя: ${S.nick}`,"", () => askName(menu)),
+    ...(S.admin ? [" ", el("button","🛠 Панель создателя","on", () => { location.href = "admin.html" + location.hash; })] : []),
     list(["🔁 Работа над ошибками", "📊 Мои пробники", "⚠️ Пожаловаться на ошибку"], (_, n) => [openMistakes, openHistory, complain][n]()));
 }
 $("#menu").onclick = () => S && menu();
@@ -582,6 +618,9 @@ function start() {
   const after = sessionStorage.getItem("after");
   sessionStorage.removeItem("after");
   if (after) return void (location.href = after);
+  const back = JSON.parse(sessionStorage.getItem("reopen") || "null");
+  sessionStorage.removeItem("reopen");
+  if (back && pick) return void openStep(back.step, back.i);
   if (!returning) checkSurprise();
 }
 api("state").then(s => { S = s; if (pick && !(S.catalog[pick.grade] || {})[pick.subject]) pick = null; render(); if (!S.nick) askName(start); else start(); })

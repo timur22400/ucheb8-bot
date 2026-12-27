@@ -177,7 +177,9 @@ def state_of(user_id):
         done.setdefault(lesson, []).append(i)
     prefs = query("SELECT color, pet FROM map_prefs WHERE user_id=?", (user_id,))
     color, pet = prefs[0] if prefs else (COLORS[0], PETS[0])
-    xp = sum(len(v) for v in done.values()) * XP_PER_EXAMPLE
+    game.init()
+    bonus = query("SELECT bonus_xp FROM players WHERE user_id=?", (user_id,))
+    xp = sum(len(v) for v in done.values()) * XP_PER_EXAMPLE + ((bonus[0][0] or 0) if bonus else 0)
     return {**level_info(xp), "done": done, "color": color, "pet": pet}
 
 
@@ -204,7 +206,10 @@ async def get_lesson(user_id, body, ahead=False):
 async def load_lesson(user_id, owner, grade, subject, topic, step, key):
     row = query("SELECT body FROM map_lessons WHERE user_id=? AND lesson=?", (owner, key))
     # старые слишком сложные наборы последних ступеней составляем заново
-    stale = bool(row) and step >= 4 and json.loads(row[0][0]).get("lvl") != 2
+    # также заново составляются наборы, где на чертеже забыты буквы
+    old = json.loads(row[0][0]) if row and step else {}
+    stale = bool(old) and ((step >= 4 and old.get("lvl", 0) < 2) or (
+        old.get("lvl", 0) < 3 and not all(pictures_ok(t["q"], t.get("svg", "")) for t in old.get("tasks", []))))
     if row and not stale and (step or json.loads(row[0][0]).get("v") == 2):
         return json.loads(row[0][0]), key
     if topic not in CATALOG[grade][subject]:
@@ -236,16 +241,23 @@ async def load_lesson(user_id, owner, grade, subject, topic, step, key):
             "Только школьная программа этого класса: без олимпиадных приёмов, параметров и громоздких вычислений, "
             "числа удобные, ответ получается ровным. "
             "У каждого задания должен быть короткий проверяемый ответ. Без Markdown и LaTeX. "
+            "К каждому заданию добавь поле hint: какое правило вспомнить и какой сделать первый шаг, без ответа, "
+            "1–2 предложения грамотным русским языком. Если в условии есть буквы (точки, вершины, отрезки, углы), "
+            "на картинке обязательно подпиши их все элементами <text> теми же буквами и в правильном порядке. "
             "К каждому заданию добавь подходящий эмодзи и очень простую яркую картинку SVG (не больше 5 фигур, viewBox='0 0 320 140', "
             "атрибут xmlns обязателен, для тёмного фона), которая иллюстрирует условие и НЕ подсказывает ответ. "
-            'Верни только JSON-массив вида [{"q": "условие", "a": "ответ", "emoji": "", "svg": "<svg ...></svg>"}].', as_json=True)
+            'Верни только JSON-массив вида [{"q": "условие", "a": "ответ", "hint": "", "emoji": "", "svg": "<svg ...></svg>"}].', as_json=True)
         try:
-            tasks = [{"q": str(x["q"]), "a": str(x["a"]), "emoji": str(x.get("emoji", "")), "svg": str(x.get("svg", ""))} for x in raw][:count]
+            tasks = [{"q": str(x["q"]), "a": str(x["a"]), "hint": str(x.get("hint") or ""), "emoji": str(x.get("emoji", "")),
+                      "svg": str(x.get("svg", ""))} for x in raw][:count]
+            for t in tasks:  # чертёж без нужных букв только путает
+                if not pictures_ok(t["q"], t["svg"]):
+                    t["svg"] = ""
         except (TypeError, KeyError, AttributeError) as exc:
             raise AIError("Нейросеть прислала задания в неверном виде. Нажми ещё раз.") from exc
         if len(tasks) != count:
             raise AIError("Нейросеть прислала не все задания. Нажми ещё раз.")
-        lesson = {"tasks": tasks, "lvl": 2}
+        lesson = {"tasks": tasks, "lvl": 3}
     # в общем уроке остаётся первый сохранённый, чтобы ответы сверялись с теми же заданиями
     conflict = "REPLACE" if owner == user_id or stale else "IGNORE"
     query(f"INSERT OR {conflict} INTO map_lessons VALUES (?,?,?)", (owner, key, json.dumps(lesson, ensure_ascii=False)))
@@ -296,7 +308,30 @@ async def check(task_q, task_a, answer="", image=""):
     return res.get("correct") is True, str(res.get("comment", ""))
 
 
-async def get_hint(task_q, task_a):
+LOOKALIKE = str.maketrans("АВСЕКМНОРТХ", "ABCEKMHOPTX")
+GEOMETRY = re.compile(r"отрез|точк|треугольник|угол|угл|прям|луч|окружност|квадрат|параллелограм|трапец|ромб|сторон", re.I)
+
+
+def pictures_ok(q, svg):
+    """В задаче по геометрии все буквы из условия должны быть подписаны на картинке."""
+    if not svg or not GEOMETRY.search(q):
+        return True
+    names = re.findall(r"(?<![\w])([A-ZАВСЕКМНОРТХ]{2,4}[₁1]?)(?![\w])", q) + re.findall(r"(?:[Тт]очк\w*|[Уу]г[ол]\w*)\s+([A-ZАВСЕКМНОРТХ])(?![\w])", q)
+    letters = set("".join(names).translate(LOOKALIKE)) - set("1₁")
+    labels = " ".join(re.findall(r"<text[^>]*>(.*?)</text>", svg, re.S))
+    return letters <= set(re.sub(r"<[^>]*>", "", labels).translate(LOOKALIKE))
+
+
+def mask_answer(text, answer):
+    """На случай если нейросеть всё же написала ответ в подсказке."""
+    if not answer.strip():
+        return text
+    return re.sub(rf"(?<![\w.,])(=\s*){re.escape(answer.strip())}(?![\w]|[.,]\d)", r"\1?", text)
+
+
+async def get_hint(task_q, task_a, ready=""):
+    if ready:
+        return mask_answer(ready, task_a)
     key = "hint2|" + hashlib.sha1(task_q.encode()).hexdigest()
     row = query("SELECT body FROM map_lessons WHERE user_id=0 AND lesson=?", (key,))
     if row:
@@ -305,10 +340,8 @@ async def get_hint(task_q, task_a):
         f"Задание: {task_q}\nОтвет (ученику его НЕ называть): {task_a}\n"
         "Дай ученику подсказку: какое правило или формулу вспомнить и какой сделать первый шаг. "
         "Не решай до конца и не называй ответ. 1–3 коротких предложения грамотным русским языком, без Markdown и LaTeX.",
-        temperature=0.2, smart=True)
-    # на случай если нейросеть всё же написала ответ
-    if task_a.strip():
-        text = re.sub(rf"(?<![\w.,])(=\s*){re.escape(task_a.strip())}(?![\w]|[.,]\d)", r"\1?", text)
+        temperature=0.2)
+    text = mask_answer(text, task_a)
     query("INSERT OR IGNORE INTO map_lessons VALUES (0,?,?)", (key, json.dumps({"text": text}, ensure_ascii=False)))
     return text
 
@@ -405,8 +438,8 @@ def setup_routes(app: web.Application, bot_token: str, free_task, send_message=N
         task = data["tasks"][i]
         game.player(user_id)
         spent_key = f"{key}|{i}"
-        if not game.energy_paid(user_id, spent_key) and not game.energy(user_id):
-            raise AIError("Энергия закончилась 🔋 Она восстановится после полуночи.")
+        if not game.energy_paid(user_id, spent_key) and not game.has_energy(user_id):
+            raise AIError("Энергия закончилась 🔋 Нажми на батарейку сверху: каждые 12 часов восстанавливается 15.")
         ok, comment = await check(task["q"], task["a"], answer=text, image=image)
         game.use_energy(user_id, spent_key)  # только после удачной проверки
         gained = coins = 0
@@ -426,7 +459,7 @@ def setup_routes(app: web.Application, bot_token: str, free_task, send_message=N
         if i < 0:
             raise ValueError
         task = data["tasks"][i]
-        return {"text": await get_hint(task["q"], task["a"])}
+        return {"text": await get_hint(task["q"], task["a"], task.get("hint", ""))}
 
     async def exam(user_id, body):
         grade, subject, kind = str(body["grade"]), str(body["subject"]), body["kind"]
@@ -510,6 +543,18 @@ def setup_routes(app: web.Application, bot_token: str, free_task, send_message=N
                 print(f"Перевод без сообщения: {type(exc).__name__}", flush=True)
         return result
 
+    async def refill(user_id, body):
+        return game.refill(user_id)
+
+    async def manage(user_id, body):
+        return admin.handle(user_id, body)
+
+    async def admin_page(request):
+        html = Path(__file__).with_name("admin.html").read_text(encoding="utf-8")
+        return web.Response(text=html.replace("<!--SHIM-->", app["shim"]), content_type="text/html", headers={"Cache-Control": "no-store"})
+
+    app.router.add_get("/admin.html", admin_page)
+
     async def nick(user_id, body):
         return game.set_nick(user_id, body["name"])
 
@@ -534,7 +579,8 @@ def setup_routes(app: web.Application, bot_token: str, free_task, send_message=N
     for name, handler in (("topic_test", game.topic_test), ("topic_test_check", topic_test_check),
                           ("pet", pet), ("clan", clan), ("background", background),
                           ("transfer", transfer), ("pet_seen", pet_seen),
-                          ("nick", nick), ("enter", enter), ("surprise", surprise)):
+                          ("nick", nick), ("enter", enter), ("surprise", surprise),
+                          ("refill", refill), ("admin", manage)):
         app.router.add_post(f"/api/{name}", api(handler))
 
     async def picture(request):
@@ -552,6 +598,14 @@ def setup_routes(app: web.Application, bot_token: str, free_task, send_message=N
         return web.FileResponse(Path(__file__).with_name(f"skin_{name}.jpg"), headers={"Cache-Control": "max-age=604800"})
 
     app.router.add_get("/skin/{name}", skin)
+
+    async def pet_picture(request):
+        name = request.match_info["name"]
+        if not re.fullmatch(r"(cat|hamster|parrot)[0-4]", name):
+            raise web.HTTPNotFound()
+        return web.FileResponse(Path(__file__).with_name(f"pet_{name}.jpg"), headers={"Cache-Control": "max-age=604800"})
+
+    app.router.add_get("/pet/{name}", pet_picture)
 
     async def lab(user_id, body):
         grade, subject, n = str(body["grade"]), body["subject"], int(body["lab"])
@@ -606,3 +660,4 @@ def setup_routes(app: web.Application, bot_token: str, free_task, send_message=N
 
 import extras  # noqa: E402
 import game  # noqa: E402
+import admin  # noqa: E402

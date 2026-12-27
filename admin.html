@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Панель создателя</title>
+<!--SHIM-->
+<style>
+*{box-sizing:border-box}
+body{margin:0;padding:12px;background:#e9edf0;color:#fff;font-family:system-ui,sans-serif}
+main{max-width:640px;margin:auto}
+h1,h2{color:#3f7fc4;margin:6px 0}
+.box{background:#2e3942;padding:12px;margin:10px 0;border-radius:6px}
+.box h2{font-size:18px}
+button,input{font:inherit;border:0;border-radius:4px;padding:9px 12px;background:#f2f2f2;color:#222}
+button{cursor:pointer;font-weight:700}
+input{min-width:0;flex:1}
+.row{display:flex;gap:8px;align-items:center;margin:8px 0}
+.green{background:#6fd39a;color:#fff}
+.red{background:#dd7f5f;color:#fff}
+.list button{display:block;width:100%;text-align:left;margin:4px 0}
+#msg{position:sticky;top:0;z-index:2;background:#1c2329;padding:10px;border-radius:6px}
+#msg:empty{display:none}
+</style></head><body>
+<main>
+<h1>Панель создателя</h1>
+<div id="msg"></div>
+<div class="row"><button id="back" class="green">⬅️ К урокам</button><button id="me">👤 Я</button></div>
+<div id="card"></div>
+<div class="box"><h2>Ученики</h2>
+  <div class="row"><input id="q" placeholder="Имя ученика"><button id="find" class="green">Найти</button></div>
+  <div id="list" class="list"></div></div>
+</main>
+<script>
+const tg = window.Telegram.WebApp; tg.ready(); tg.expand(); tg.confirmClose(false);
+const $ = s => document.querySelector(s);
+let myId;
+function el(tag, text, cls, click) {
+  const e = document.createElement(tag);
+  if (text) e.textContent = text;
+  if (cls) e.className = cls;
+  if (click) e.onclick = click;
+  return e;
+}
+async function api(data) {
+  const r = await fetch("api/admin", {method:"POST", headers:{"Content-Type":"application/json"},
+    body: JSON.stringify({initData: tg.initData, ...data})});
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error || "Ошибка сервера");
+  return j;
+}
+async function act(data, done) {
+  $("#msg").textContent = "";
+  try { show(await api(data)); if (done) $("#msg").textContent = done; list(); }
+  catch (e) { $("#msg").textContent = e.message; }
+}
+function numberRow(label, p, action, buttons) {
+  const input = el("input"), row = el("div","","row");
+  input.placeholder = label; input.inputMode = "decimal";
+  row.append(input, ...buttons.map(([text, cls, sign]) => el("button", text, cls, () => {
+    const value = input.value.trim();
+    if (value) act({action, id: p.id, value: sign < 0 ? "-" + value.replace(/^-/, "") : value}, "Готово ✅");
+  })));
+  return row;
+}
+function toggle(label, p, action, on) {
+  const row = el("div","","row"), name = el("span", label); name.style.flex = 1;
+  row.append(name, el("button", on ? "✓ Есть · забрать" : "✕ Нет · выдать", on ? "green" : "red",
+    () => act({action, id: p.id, on: !on}, "Готово ✅")));
+  return row;
+}
+function show(p) {
+  const head = el("div","","box");
+  head.append(el("h2", p.name + (p.owner ? " 👑" : "")), el("div", `ID ${p.id}`),
+    el("div", `🪙 ${p.coins} · опыт ${p.xp} · 🔋 ${p.infinite ? "∞" : p.energy} · ${p.pet ? "питомец " + p.kg + " кг" : "без питомца"}`));
+  const values = el("div","","box");
+  values.append(el("h2","Монеты, опыт, питомец"),
+    numberRow("Сколько монет", p, "coins", [["+ Добавить","green",1], ["− Убавить","red",-1]]),
+    numberRow("Сколько опыта", p, "xp", [["+ Добавить","green",1], ["− Убавить","red",-1]]),
+    numberRow("Вес питомца, кг", p, "weight", [["Поставить","green",1]]));
+  const rights = el("div","","box");
+  rights.append(el("h2","Доступ"), toggle("Бесконечная энергия", p, "infinite", p.infinite),
+    toggle("Бесплатный доступ навсегда", p, "free", p.free));
+  if (!p.owner) rights.append(toggle("Панель создателя", p, "admin", p.admin));
+  $("#card").replaceChildren(head, values, rights);
+}
+async function list() {
+  try {
+    const r = await api({action: "list", q: $("#q").value});
+    myId = r.me;
+    $("#list").replaceChildren(...r.players.map(p => el("button", `${p.name}${p.me ? " (ты)" : ""} · 🪙 ${p.coins}`, "", () => { act({action: "get", id: p.id}); scrollTo(0, 0); })));
+  } catch (e) { $("#msg").textContent = e.message; }
+}
+$("#find").onclick = list;
+$("#me").onclick = () => myId && act({action: "get", id: myId});
+$("#back").onclick = () => { location.href = "study_app.html" + location.hash; };
+list();
+</script></body></html>
