@@ -137,8 +137,8 @@ async def idea(user_id, name, text, send_message=None):
     m.query("CREATE TABLE IF NOT EXISTS ideas (id INTEGER PRIMARY KEY, user_id INTEGER, name TEXT, text TEXT, created REAL)")
     m.query("INSERT INTO ideas (user_id, name, text, created) VALUES (?,?,?,?)", (user_id, name, text, time.time()))
     print(f"ИДЕЯ от {user_id}: {text}", flush=True)
-    admin = os.getenv("ADMIN_ID", "")
-    if admin.isdigit() and send_message:
+    admin = (os.getenv("IDEAS_CHAT_ID") or os.getenv("ADMIN_ID", "")).strip()
+    if admin.lstrip("-").isdigit() and send_message:
         try:
             await send_message(int(admin), f"💡 Идея от {name} ({user_id}):\n{text}")
         except Exception as exc:

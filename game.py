@@ -10,6 +10,11 @@ FOOD_PRICE, FOOD_GRAMS = 2, 100
 # стартовый и наибольший вес в граммах
 PETS = {"cat": (500, 1_500_000), "parrot": (40, 1_000_000), "hamster": (50, 2_000_000)}
 BACKGROUNDS = ["black", "cat", "hamster", "parrot"]
+SKINS = {"cat": {"gray": "серость"}}
+ENERGY = 20
+TRANSFER_MIN, TRANSFER_MAX = 50, 250
+# предупреждение каждые 12 часов без еды; через час после четвёртого питомец умирает
+HUNGER_STEP, WARNINGS, LAST_HOUR = 12 * 3600, 4, 3600
 TEST_SIZE, TEST_PASS = 5, 4
 _ready = set()
 
@@ -29,6 +34,11 @@ def init():
         "CREATE TABLE IF NOT EXISTS topic_tests (user_id INTEGER, prefix TEXT, passed INTEGER DEFAULT 0, PRIMARY KEY (user_id, prefix))",
     ):
         m.query(sql)
+    have = {r[1] for r in m.query("PRAGMA table_info(players)")}
+    for column, kind in (("skin", "TEXT DEFAULT ''"), ("fed_at", "REAL"), ("warned", "INTEGER DEFAULT 0"),
+                         ("dead", "TEXT DEFAULT ''"), ("energy", "INTEGER DEFAULT 20"), ("energy_day", "TEXT"), ("code", "TEXT")):
+        if column not in have:
+            m.query(f"ALTER TABLE players ADD COLUMN {column} {kind}")
     _ready.add(path)
 
 
@@ -62,14 +72,34 @@ def today(user_id):
 
 
 def streak(user_id):
-    """(сколько дней подряд, горит ли огонёк сегодня)."""
+    """(дней в серии, горит ли огонёк сегодня, заледенел ли он).
+
+    Один пропущенный день замораживает огонёк: серия цела, если зажечь его на следующий.
+    Два пропущенных дня подряд — серия начинается заново."""
     day = today(user_id)
-    days = {r[0] for r in m.query("SELECT day FROM days WHERE user_id=?", (user_id,))}
-    lit = day.isoformat() in days
-    cur, count = day if lit else day - timedelta(days=1), 0
-    while cur.isoformat() in days:
-        count, cur = count + 1, cur - timedelta(days=1)
-    return count, lit
+    days = sorted((r[0] for r in m.query("SELECT day FROM days WHERE user_id=?", (user_id,))), reverse=True)
+    lit, frozen, count, newer = day.isoformat() in days, False, 0, day
+    for i, text in enumerate(days):
+        cur = datetime.strptime(text, "%Y-%m-%d").date()
+        if (newer - cur).days > 2:
+            break
+        if i == 0:
+            frozen = (day - cur).days == 2
+        count, newer = count + 1, cur
+    return count, lit, frozen
+
+
+def energy(user_id):
+    """Энергия для холста с примерами; восполняется каждый день в полночь."""
+    day = today(user_id).isoformat()
+    m.query("UPDATE players SET energy=?, energy_day=? WHERE user_id=? AND IFNULL(energy_day,'')<>?",
+            (ENERGY, day, user_id, day))
+    return m.query("SELECT energy FROM players WHERE user_id=?", (user_id,))[0][0]
+
+
+def use_energy(user_id):
+    energy(user_id)
+    change("UPDATE players SET energy=energy-1 WHERE user_id=? AND energy>0", (user_id,))
 
 
 def reward(user_id, key, xp=0):
@@ -92,9 +122,83 @@ def spend(user_id, price):
 
 def info(user_id):
     player(user_id)
-    coins, bg, pet = m.query("SELECT coins, bg, pet FROM players WHERE user_id=?", (user_id,))[0]
-    count, lit = streak(user_id)
-    return {"coins": coins, "bg": bg, "animal": pet, "streak": count, "lit": lit}
+    starve(user_id)
+    coins, bg, pet, skin, dead = m.query("SELECT coins, bg, pet, skin, dead FROM players WHERE user_id=?", (user_id,))[0]
+    count, lit, frozen = streak(user_id)
+    return {"coins": coins, "bg": bg, "animal": pet, "skin": skin or "", "dead": dead or "",
+            "streak": count, "lit": lit, "frozen": frozen, "energy": energy(user_id)}
+
+
+# ---------- перевод монет ----------
+def my_code(user_id):
+    player(user_id)
+    code = m.query("SELECT code FROM players WHERE user_id=?", (user_id,))[0][0]
+    if not code:
+        code = secrets.token_hex(3).upper()
+        m.query("UPDATE players SET code=? WHERE user_id=?", (code, user_id))
+    return code
+
+
+def transfer(user_id, body):
+    """Без "amount" просто сообщает свой код. Возвращает ещё id получателя и текст для него."""
+    state = {"code": my_code(user_id), "min": TRANSFER_MIN, "max": TRANSFER_MAX}
+    if "amount" not in body:
+        return {**state, **info(user_id)}, None
+    text = str(body["amount"]).strip()
+    if not text.isdigit() or not TRANSFER_MIN <= int(text) <= TRANSFER_MAX:
+        raise m.AIError(f"Перевести можно от {TRANSFER_MIN} до {TRANSFER_MAX} монет")
+    row = m.query("SELECT user_id, name FROM players WHERE code=?", (str(body.get("to", "")).strip().upper(),))
+    if not row:
+        raise m.AIError("Нет ученика с таким кодом")
+    other, name = row[0]
+    if other == user_id:
+        raise m.AIError("Себе переводить нельзя")
+    amount = int(text)
+    spend(user_id, amount)
+    m.query("UPDATE players SET coins=coins+? WHERE user_id=?", (amount, other))
+    sender = m.query("SELECT name FROM players WHERE user_id=?", (user_id,))[0][0]
+    return {**state, **info(user_id), "sent": f"{name}: +{amount} монет"}, (other, f"💸 {sender} перевёл тебе {amount} монет 🪙")
+
+
+# ---------- голод питомца ----------
+PET_NAMES = {"cat": "Котик", "parrot": "Попугай", "hamster": "Хомяк"}
+DEATH_TEXT = "Вы не уследили за питомцем, он скончался от голода 😭"
+
+
+def starve(user_id, now=None):
+    """Если питомца не кормили слишком долго, он умирает, а его вес обнуляется."""
+    now = now or time.time()
+    pet, fed = m.query("SELECT pet, fed_at FROM players WHERE user_id=?", (user_id,))[0]
+    if not pet:
+        return False
+    if fed is None:  # у тех, кто завёл питомца раньше, отсчёт начинается сейчас
+        m.query("UPDATE players SET fed_at=?, warned=0 WHERE user_id=?", (now, user_id))
+        return False
+    if now - fed < HUNGER_STEP * WARNINGS + LAST_HOUR:
+        return False
+    if not change("UPDATE players SET pet='', dead=?, fed_at=NULL, warned=0 WHERE user_id=? AND pet=?", (pet, user_id, pet)):
+        return False
+    m.query("DELETE FROM pet_food WHERE user_id=? AND pet=?", (user_id, pet))
+    return True
+
+
+def hunger(now=None):
+    """Кому и что написать про голодных питомцев. Каждое предупреждение — один раз."""
+    init()
+    now = now or time.time()
+    out = []
+    for (user_id,) in m.query("SELECT user_id FROM players WHERE pet<>''"):
+        if starve(user_id, now):
+            out.append((user_id, DEATH_TEXT))
+            continue
+        pet, fed, warned = m.query("SELECT pet, fed_at, warned FROM players WHERE user_id=?", (user_id,))[0]
+        level = min(WARNINGS, int((now - fed) // HUNGER_STEP))
+        if level > (warned or 0):
+            m.query("UPDATE players SET warned=? WHERE user_id=?", (level, user_id))
+            tail = ("Остался 1 час: покорми сейчас, или он умрёт!" if level == WARNINGS
+                    else f"Его не кормили {level * 12} часов.")
+            out.append((user_id, f"🍖 {PET_NAMES[pet]} голоден! Предупреждение {level} из {WARNINGS}. {tail}"))
+    return out
 
 
 # ---------- главный экран ----------
@@ -125,23 +229,32 @@ def pet_state(user_id):
     if pet:
         row = m.query("SELECT grams FROM pet_food WHERE user_id=? AND pet=?", (user_id, pet))
         grams = row[0][0] if row else PETS[pet][0]
-    return {**data, "grams": grams, "max": PETS[pet][1] if pet else 0, "price": FOOD_PRICE, "portion": FOOD_GRAMS}
+    fed = m.query("SELECT fed_at FROM players WHERE user_id=?", (user_id,))[0][0]
+    hours = int((time.time() - fed) // 3600) if pet and fed else 0
+    return {**data, "hungry_hours": hours, "grams": grams, "max": PETS[pet][1] if pet else 0, "price": FOOD_PRICE, "portion": FOOD_GRAMS}
 
 
 def pet_action(user_id, body):
     player(user_id)
-    if "choose" in body:
+    starve(user_id)
+    if "skin" in body:
+        skin = body["skin"]
+        if skin and skin not in SKINS["cat"]:
+            raise ValueError
+        m.query("UPDATE players SET skin=? WHERE user_id=?", (skin, user_id))
+    elif "choose" in body:
         pet = body["choose"]
         if pet not in PETS:
             raise ValueError
-        m.query("UPDATE players SET pet=? WHERE user_id=?", (pet, user_id))
+        # смена питомца не сбрасывает время кормления
+        m.query("UPDATE players SET fed_at=CASE WHEN pet='' THEN ? ELSE fed_at END, "
+                "warned=CASE WHEN pet='' THEN 0 ELSE warned END, pet=? WHERE user_id=?", (time.time(), pet, user_id))
     elif body.get("feed"):
         state = pet_state(user_id)
         if not state["animal"]:
             raise m.AIError("Сначала выбери питомца")
-        if state["grams"] >= state["max"]:
-            raise m.AIError("Питомец уже наелся до предела!")
         spend(user_id, FOOD_PRICE)
+        m.query("UPDATE players SET fed_at=?, warned=0 WHERE user_id=?", (time.time(), user_id))
         m.query("INSERT OR IGNORE INTO pet_food VALUES (?,?,?)", (user_id, state["animal"], state["grams"]))
         m.query("UPDATE pet_food SET grams=MIN(grams+?, ?) WHERE user_id=? AND pet=?",
                 (FOOD_GRAMS, state["max"], user_id, state["animal"]))

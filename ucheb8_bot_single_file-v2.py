@@ -114,10 +114,12 @@ CANVAS_HTML = """<!DOCTYPE html>
     }
     #panel * { touch-action: pan-y; }
     #panel[hidden] { display: none; }
+    #panel-face { font-size: 60px; }
+    #panel-face img { width: 96px; height: 96px; border-radius: 50%; object-fit: cover; }
   </style>
 </head>
 <body>
-  <div id="panel" hidden><div id="panel-text"></div><button id="panel-ok">Понятно</button></div>
+  <div id="panel" hidden><div id="panel-face"></div><div id="panel-text"></div><button id="panel-ok">Понятно</button></div>
   <div id="toolbar">
     <button id="tool-pen" class="active">✏️ Ручка</button>
     <button id="tool-pencil">✎ Карандаш</button>
@@ -241,7 +243,15 @@ CANVAS_HTML = """<!DOCTYPE html>
     document.getElementById("tool-eraser").onclick = () => setTool("eraser");
     document.getElementById("btn-undo").onclick = () => { strokes.pop(); readyKey = ""; render(); };
     document.getElementById("btn-clear").onclick = () => { strokes = []; readyKey = ""; render(); };
+    const PETS = {cat: ["🐱", "Мур! Отлично!"], parrot: ["🦜", "Молодец! Мо-ло-дец!"], hamster: ["🐹", "Ура, у тебя получилось!"]};
+    function face(state) {
+      const kind = state.animal || state.pet, box = document.getElementById("panel-face");
+      box.textContent = PETS[kind][0];
+      if (kind === "cat" && state.skin) { const img = document.createElement("img"); img.src = "skin/" + state.skin; box.replaceChildren(img); }
+      return kind;
+    }
     function show(text, then) {
+      document.getElementById("panel-face").replaceChildren();
       document.getElementById("panel-text").textContent = text;
       document.getElementById("panel").hidden = false;
       document.getElementById("panel-ok").onclick = () => { document.getElementById("panel").hidden = true; if (then) then(); };
@@ -288,8 +298,16 @@ CANVAS_HTML = """<!DOCTYPE html>
       sendBtn.disabled = true; sendBtn.textContent = "Проверяю…";
       try {
         const j = await call("answer", body);
-        show((j.correct ? "🎉 Молодец! " : "Пока не так. ") + j.comment + (j.gained ? " +" + j.gained + " опыта ⚡" : "") + (j.coins_gained ? " +1 монета 🪙" : ""),
-          j.correct && params.get("q") ? () => { location.href = "study_app.html" + location.hash; } : null);
+        const rewards = (j.gained ? " +" + j.gained + " опыта ⚡" : "") + (j.coins_gained ? " +1 монета 🪙" : "");
+        const next = j.correct && params.get("q") ? () => { location.href = "study_app.html" + location.hash; } : null;
+        if (j.state && params.has("i")) {
+          // пример из карты уроков: питомец хвалит или поправляет
+          const kind = j.state.animal || j.state.pet;
+          show((j.correct ? PETS[kind][1] + " " + j.comment : "Давай поправим. " + j.comment) + rewards + " · энергии осталось: " + j.state.energy + " 🔋", next);
+          face(j.state);
+        } else {
+          show((j.correct ? "🎉 Молодец! " : "Пока не так. ") + j.comment + rewards, next);
+        }
       } catch (e) { show(e.message || "Не получилось отправить"); }
       sendBtn.disabled = false; sendBtn.textContent = "✅ Проверить";
     };
@@ -552,6 +570,12 @@ async def cb_idea(call: CallbackQuery) -> None:
     await call.message.answer("Напиши свою идею одним сообщением. Или напиши «отмена».")
 
 
+@dp.channel_post(F.text.startswith("/id"))
+async def channel_id(message: Message) -> None:
+    """Номер канала для идей: его вписывают в Railway как IDEAS_CHAT_ID."""
+    await message.answer(f"ID этого канала: {message.chat.id}")
+
+
 @dp.message(Command("ideas"))
 async def cmd_ideas(message: Message) -> None:
     if str(message.from_user.id) != os.getenv("ADMIN_ID", ""):
@@ -683,6 +707,11 @@ async def reminder_loop(bot: Bot) -> None:
                     await bot.send_message(user_id, f"🛡️ Вчера ты занял {place} место в клане: +{prize} монет 🪙")
                 except Exception as exc:
                     print(f"Награда без сообщения: {type(exc).__name__}", flush=True)
+            for user_id, text in game.hunger():
+                try:
+                    await bot.send_message(user_id, text, reply_markup=apps_keyboard())
+                except Exception as exc:
+                    print(f"Про питомца не отправлено: {type(exc).__name__}", flush=True)
             today, clock = now.strftime("%Y-%m-%d"), now.strftime("%H:%M")
             for (user_id,) in db("SELECT user_id FROM users WHERE reminders_enabled=1 AND remind_time=? "
                                  "AND IFNULL(reminded_on,'')<>?", (clock, today)):

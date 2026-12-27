@@ -11,6 +11,7 @@ from catalog import CATALOG, LABS
 
 MODEL = "gemini-3.5-flash-lite"
 FALLBACK_MODEL = "gemini-flash-lite-latest"
+SMART_MODEL = "gemini-flash-latest"  # подсказки и замечания: меньше грамматических ошибок
 EDU_ONLY = ("Отвечай только на то, что изучают в школе, колледже, университете или институте. "
             "На личные, жизненные и любые посторонние вопросы вежливо откажись одним предложением и предложи спросить про учёбу. ")
 EXAMS = {"vpr": "ВПР", "oge": "ОГЭ", "ege": "ЕГЭ"}
@@ -101,7 +102,7 @@ class AIError(Exception):
 
 
 async def gemini(prompt: str = "", as_json: bool = False, image_b64: str = "", contents=None, system: str = "",
-                 temperature: float | None = None):
+                 temperature: float | None = None, smart: bool = False):
     key = os.getenv("GEMINI_API_KEY", "")
     if not key:
         raise AIError("На сервере не задан GEMINI_API_KEY")
@@ -119,7 +120,8 @@ async def gemini(prompt: str = "", as_json: bool = False, image_b64: str = "", c
         payload.setdefault("generationConfig", {})["temperature"] = temperature
     status = 0
     # при перегрузке повторяем, последняя попытка — на запасной модели
-    for attempt, model in enumerate((MODEL, MODEL, MODEL, FALLBACK_MODEL)):
+    models = (SMART_MODEL, MODEL, MODEL, FALLBACK_MODEL) if smart else (MODEL, MODEL, MODEL, FALLBACK_MODEL)
+    for attempt, model in enumerate(models):
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
         try:
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60)) as session:
@@ -255,14 +257,14 @@ async def check(task_q, task_a, answer="", image=""):
         "Если неверно, дай короткую подсказку, не называя ответ. "
         "В comment не пиши, верен ответ или нет: это уже показано ученику. Пиши грамотным русским языком и проверь каждое слово. "
         'Верни только JSON {"correct": true или false, "comment": "1–3 предложения по-русски"}.',
-        as_json=True, image_b64=image, temperature=0.2)
+        as_json=True, image_b64=image, temperature=0.2, smart=True)
     if not isinstance(res, dict):
         raise AIError("Не получилось проверить. Отправь ещё раз.")
     return res.get("correct") is True, str(res.get("comment", ""))
 
 
 async def get_hint(task_q, task_a):
-    key = "hint|" + hashlib.sha1(task_q.encode()).hexdigest()
+    key = "hint2|" + hashlib.sha1(task_q.encode()).hexdigest()
     row = query("SELECT body FROM map_lessons WHERE user_id=0 AND lesson=?", (key,))
     if row:
         return json.loads(row[0][0])["text"]
@@ -270,7 +272,7 @@ async def get_hint(task_q, task_a):
         f"Задание: {task_q}\nОтвет (ученику его НЕ называть): {task_a}\n"
         "Дай ученику подсказку: какое правило или формулу вспомнить и какой сделать первый шаг. "
         "Не решай до конца и не называй ответ. 1–3 коротких предложения грамотным русским языком, без Markdown и LaTeX.",
-        temperature=0.2)
+        temperature=0.2, smart=True)
     # на случай если нейросеть всё же написала ответ
     if task_a.strip():
         text = re.sub(rf"(?<![\w.,])(=\s*){re.escape(task_a.strip())}(?![\w]|[.,]\d)", r"\1?", text)
@@ -352,14 +354,19 @@ def setup_routes(app: web.Application, bot_token: str, free_task, send_message=N
             raise AIError("Напиши или нарисуй ответ")
         if "grade" not in body:
             ok, comment = await check(*free_task(user_id), answer=text, image=image)
-            coins = game.reward(user_id, "canvas|" + image[:2000]) if ok else 0
-            return {"correct": ok, "comment": comment, "gained": 0, "coins_gained": coins}
+            # свой пример: только похвала, без монеты и огонька
+            return {"correct": ok, "comment": comment, "gained": 0, "coins_gained": 0}
         data, key = await get_lesson(user_id, body)
         i = int(body["i"])
         if i < 0:
             raise ValueError
         task = data["tasks"][i]
+        game.player(user_id)
+        if image and not game.energy(user_id):
+            raise AIError("Энергия закончилась 🔋 Она восстановится после полуночи. Ответ можно ввести без холста.")
         ok, comment = await check(task["q"], task["a"], answer=text, image=image)
+        if image:  # энергия тратится только после удачной проверки
+            game.use_energy(user_id)
         gained = coins = 0
         if not ok:
             extras.add_mistake(user_id, body["subject"], task)
@@ -450,6 +457,19 @@ def setup_routes(app: web.Application, bot_token: str, free_task, send_message=N
     async def clan(user_id, body):
         return game.clan_action(user_id, body)
 
+    async def transfer(user_id, body):
+        result, notice = game.transfer(user_id, body)
+        if notice and send_message:
+            try:
+                await send_message(*notice)
+            except Exception as exc:
+                print(f"Перевод без сообщения: {type(exc).__name__}", flush=True)
+        return result
+
+    async def pet_seen(user_id, body):
+        query("UPDATE players SET dead='' WHERE user_id=?", (user_id,))
+        return {}
+
     async def background(user_id, body):
         if body["bg"] not in game.BACKGROUNDS:
             raise ValueError
@@ -457,7 +477,8 @@ def setup_routes(app: web.Application, bot_token: str, free_task, send_message=N
         return {}
 
     for name, handler in (("topic_test", game.topic_test), ("topic_test_check", topic_test_check),
-                          ("pet", pet), ("clan", clan), ("background", background)):
+                          ("pet", pet), ("clan", clan), ("background", background),
+                          ("transfer", transfer), ("pet_seen", pet_seen)):
         app.router.add_post(f"/api/{name}", api(handler))
 
     async def picture(request):
@@ -467,6 +488,13 @@ def setup_routes(app: web.Application, bot_token: str, free_task, send_message=N
         return web.FileResponse(Path(__file__).with_name(f"bg_{name}.jpg"), headers={"Cache-Control": "max-age=604800"})
 
     app.router.add_get("/bg/{name}", picture)
+
+    async def skin(request):
+        if request.match_info["name"] != "gray":
+            raise web.HTTPNotFound()
+        return web.FileResponse(Path(__file__).with_name("skin_gray.jpg"), headers={"Cache-Control": "max-age=604800"})
+
+    app.router.add_get("/skin/{name}", skin)
 
     async def lab(user_id, body):
         grade, subject, n = str(body["grade"]), body["subject"], int(body["lab"])

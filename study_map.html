@@ -51,6 +51,12 @@ nav button{padding:12px 20px;font-weight:700;box-shadow:0 5px 0 #0008}
 #fire{filter:grayscale(1);opacity:.55;font-size:20px;margin-right:14px}
 #fire.lit{filter:none;opacity:1;text-shadow:0 0 14px #ff9600}
 #coins{font-size:20px}
+#energy{font-size:20px;margin-left:14px}
+#fire.frozen{filter:none;opacity:1;text-shadow:0 0 14px #6cd4ff}
+.skin{width:150px;height:150px;border-radius:50%;object-fit:cover;vertical-align:middle}
+button .skin{width:28px;height:28px}
+#ghost{animation:vanish 3.5s forwards;font-size:120px;margin-top:30px}
+@keyframes vanish{30%{opacity:1}to{opacity:0;transform:translateY(-60px) scale(.6);filter:grayscale(1) blur(6px)}}
 .hello{max-width:560px;margin:8px auto;padding:14px;background:#000a;border-radius:16px;line-height:1.55}
 .card{background:#1b2227;border:2px solid var(--c);border-radius:16px;padding:14px;margin:12px auto;max-width:600px;animation:up .5s both}
 .card img{width:100%;max-height:260px}
@@ -72,7 +78,7 @@ nav button{padding:12px 20px;font-weight:700;box-shadow:0 5px 0 #0008}
 textarea{width:100%;min-height:120px;font:inherit;color:#fff;background:#222b30;border:0;border-radius:12px;padding:10px}
 </style></head><body>
 <div id="bg"></div>
-<header><div class="row"><span id="fire">🔥 <b>0</b></span><span id="coins">🪙 0</span></div><div class="row" id="grades"></div><div id="banner" hidden></div></header>
+<header><div class="row"><span id="fire">🔥 <b>0</b></span><span id="coins">🪙 0</span><span id="energy">🔋 20</span></div><div class="row" id="grades"></div><div id="banner" hidden></div></header>
 <div id="path">Выбери класс сверху 👆</div>
 <nav><button id="menu" class="on">☰ Меню</button><button id="clan" class="on">🛡️ Клан</button><button id="pet" class="on">🐾 Питомец</button></nav>
 <div id="sheet" hidden></div>
@@ -116,8 +122,9 @@ function list(items, click) {
 }
 function header() {
   document.documentElement.style.setProperty("--c", S.color);
-  $("#fire b").textContent = S.streak;
-  $("#fire").className = S.lit ? "lit" : "";
+  $("#fire").replaceChildren(S.frozen ? "🧊 " : "🔥 ", el("b", String(S.streak)));
+  $("#fire").className = S.lit ? "lit" : S.frozen ? "frozen" : "";
+  $("#energy").textContent = "🔋 " + S.energy;
   $("#coins").textContent = "🪙 " + S.coins;
   $("#bg").style.backgroundImage = S.bg === "black" ? "none" : `url(bg/${S.bg})`;
   if (S.bg === "black") $("#bg").style.backgroundColor = "#000"; else $("#bg").style.backgroundColor = "";
@@ -169,8 +176,26 @@ function home() {
   })));
   $("#path").replaceChildren(hello, next);
 }
+function petFace(kind, cls) {
+  const d = el("div", PETS[kind][0], cls);
+  if (kind === "cat" && S.skin) { const img = el("img","","skin"); img.src = "skin/" + S.skin; d.replaceChildren(img); }
+  return d;
+}
+let mourning = false;
+function mourn() {
+  mourning = true;
+  const ghost = petFace(S.dead, ""); ghost.id = "ghost";
+  $("#banner").hidden = true; $("#sheet").hidden = true;
+  $("#path").replaceChildren(ghost);
+  setTimeout(() => {
+    $("#path").replaceChildren(el("div", "Вы не уследили за питомцем, он скончался от голода 😭", "hello"),
+      el("button", "Понятно", "on", () => { mourning = false; S.dead = ""; api("pet_seen").catch(() => {}); render(); }));
+  }, 3600);
+}
 function render() {
   header();
+  if (mourning) return;
+  if (S.dead) return mourn();
   if (!pick) return home();
   const {grade, subject} = pick;
   const topic = typeof pick.topic === "number" ? S.catalog[grade][subject][pick.topic] : pick.topic;
@@ -252,14 +277,19 @@ async function openClan(action) {
 async function openPet(action) {
   try {
     const p = await api("pet", action || {});
-    S.coins = p.coins; S.animal = p.animal; header();
+    Object.assign(S, {coins: p.coins, animal: p.animal, skin: p.skin, dead: p.dead}); header();
+    if (p.dead) return render();
     const choose = el("div","","row");
     choose.append(...Object.keys(PETS).map(k => el("button", PETS[k][0], k === p.animal ? "on" : "", () => openPet({choose: k}))));
     if (!p.animal) return sheet("Выбери питомца", choose);
     const kg = g => (g / 1000).toLocaleString("ru-RU", {maximumFractionDigits: 1}) + " кг";
-    const face = el("div", PETS[p.animal][0], action && action.feed ? "win" : "pet");
+    const face = petFace(p.animal, action && action.feed ? "win" : "pet");
+    const skins = el("div","","row");
+    if (p.animal === "cat") skins.append(el("button","Обычный", p.skin ? "" : "on", () => openPet({skin: ""})),
+      el("button","Серость", p.skin === "gray" ? "on" : "", () => openPet({skin: "gray"})));
     sheet("🐾 Питомец", face, el("h2", kg(p.grams)), el("p", `Можно откормить до ${kg(p.max)} · монет: ${p.coins}`),
-      el("button", `🍖 Корм: +${p.portion} г за ${p.price} монеты`, "on", () => openPet({feed: true})), el("p","Сменить питомца:"), choose);
+      el("p", `Без еды: ${p.hungry_hours} ч. Каждые 12 часов — предупреждение, после 4-го остаётся 1 час.`),
+      el("button", `🍖 Корм: +${p.portion} г за ${p.price} монеты`, "on", () => openPet({feed: true})), ...(p.animal === "cat" ? [el("p","Скин:"), skins] : []), el("p","Сменить питомца:"), choose);
   } catch (e) { sheet("Питомец", el("p", e.message), el("button","Назад","", () => openPet())); }
 }
 $("#clan").onclick = () => S && openClan();
@@ -285,7 +315,7 @@ function showTask(where, tasks, done, pics = []) {
       if (r.correct) {
         const level = S.level;
         Object.assign(S, r.state); render();
-        sheet(PETS[S.pet][1], el("div", PETS[S.pet][0], "win"),
+        sheet(PETS[S.pet][1], petFace(S.pet, "win"),
           el("p", r.comment), el("p", r.coins_gained ? "+1 монета 🪙" : ""), el("p", r.gained ? `+${r.gained} опыта ⚡` : "", "pop"),
           el("p", S.level > level ? `Новый уровень: ${S.level}! 🎆` : ""),
           el("button","Дальше","on", () => showTask(where, tasks, [...done, i], pics)));
@@ -336,7 +366,7 @@ function confetti(n) {
 }
 function celebrate() {
   confetti(60);
-  sheet("Ступень пройдена! 🎉", el("div", PETS[S.pet][0], "win"), el("h2", "⭐⭐⭐"), el("p", PETS[S.pet][1]),
+  sheet("Ступень пройдена! 🎉", petFace(S.pet, "win"), el("h2", "⭐⭐⭐"), el("p", PETS[S.pet][1]),
     el("button","Дальше","on", () => $("#sheet").hidden = true));
 }
 function fixTask(where, done) {
@@ -378,7 +408,7 @@ async function practice(id, need) {
         const r = await api("practice_answer", {id, answer: input.value});
         if (!r.correct) { msg.textContent = "Пока не так. " + r.comment; send.disabled = false; return; }
         confetti(r.closed ? 60 : 25);
-        sheet(r.closed ? "Ошибка исправлена! 🎉" : `Верно! ${r.streak}/${need}`, el("div", PETS[S.pet][0], "win"),
+        sheet(r.closed ? "Ошибка исправлена! 🎉" : `Верно! ${r.streak}/${need}`, petFace(S.pet, "win"),
           el("button","Дальше","on", () => r.closed ? openMistakes() : practice(id, need)));
       } catch (e) { msg.textContent = e.message; send.disabled = false; }
     });
@@ -390,6 +420,23 @@ async function openHistory() {
     const {items} = await api("history");
     sheet("Мои пробники", ...(items.length ? items.map(x => el("p",
       `${new Date(x.time * 1000).toLocaleDateString("ru-RU")} · ${x.kind}, ${x.grade} кл., ${x.subject}: ${x.score} из ${x.total}`)) : [el("p","Пока нет решённых вариантов")]));
+  } catch (e) { sheet("Не получилось", el("p", e.message)); }
+}
+async function openTransfer() {
+  try {
+    const t = await api("transfer");
+    const to = el("input"), amount = el("input"), msg = el("p");
+    to.placeholder = "Код друга"; amount.placeholder = `Сколько (${t.min}–${t.max})`; amount.inputMode = "numeric";
+    to.style.width = amount.style.width = "100%";
+    const send = el("button","Перевести","on", async () => {
+      send.disabled = true;
+      try {
+        const r = await api("transfer", {to: to.value, amount: amount.value});
+        S.coins = r.coins; header(); msg.textContent = "✅ Переведено. " + r.sent; amount.value = "";
+      } catch (e) { msg.textContent = e.message; }
+      send.disabled = false;
+    });
+    sheet("Перевод монет", el("p", `Твой код: ${t.code} (отправь его другу, чтобы он перевёл тебе). Монет: ${t.coins}.`), to, amount, send, msg);
   } catch (e) { sheet("Не получилось", el("p", e.message)); }
 }
 function backgrounds() {
@@ -412,9 +459,10 @@ function menu() {
   const dots = el("div","","row"), pets = el("div","","row");
   dots.append(...S.colors.map(c => { const b = el("button", c === S.color ? "✓" : "", "dot", () => { S.color = c; save(); }); b.style.background = c; b.style.padding = 0; return b; }));
   pets.append(...Object.keys(PETS).map(p => el("button", PETS[p][0], p === S.pet ? "on" : "", () => { S.pet = p; save(); })));
-  sheet("Меню", el("p", S.persistent ? "" : "⚠️ Диск не подключён: опыт сотрётся при обновлении бота."), el("h2", `Уровень ${S.level}`), bar,
-    el("p", S.need ? `${S.into} / ${S.need} опыта (всего ${S.xp})` : "Максимальный уровень!"),
+  sheet("Меню", el("p", S.persistent ? "" : "⚠️ Диск не подключён: опыт сотрётся при обновлении бота."), el("h2", `Уровень ${S.level}`), el("p", `всего ${S.xp} опыта`), bar,
+    el("p", S.need ? `${S.into} / ${S.need} опыта` : "Максимальный уровень!"),
     el("p","Фон"), backgrounds(), el("p","Цвет кружков"), dots, el("p","Помощник"), pets,
+    el("button","💸 Перевести монеты","on", () => openTransfer()),
     list(["🔁 Работа над ошибками", "📊 Мои пробники", "⚠️ Пожаловаться на ошибку"], (_, n) => [openMistakes, openHistory, complain][n]()));
 }
 $("#menu").onclick = () => S && menu();
