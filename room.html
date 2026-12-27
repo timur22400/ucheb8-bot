@@ -19,12 +19,13 @@ h2{margin:6px}
   <div id="duel" hidden><h2 id="score"></h2><h2 id="task"></h2>
     <form id="form"><input id="ans" inputmode="text" autocomplete="off" placeholder="Ответ"> <button class="on">OK</button></form>
     <button id="start" class="on">⚔️ Начать дуэль</button></div>
+  <button id="again" class="on" hidden>🎲 Найти другого</button>
   <button id="pen" class="on">✏️</button> <button id="eraser">🧽</button> <button id="clear">🗑️</button>
 </div>
 <canvas id="board"></canvas>
 <script>
 const tg = window.Telegram.WebApp; tg.ready(); tg.expand(); tg.confirmClose(true);
-const q = new URLSearchParams(location.search), isDuel = q.get("mode") === "duel";
+const q = new URLSearchParams(location.search), isDuel = q.get("mode") === "duel", isFind = q.has("find");
 const $ = s => document.querySelector(s), board = $("#board"), ctx = board.getContext("2d");
 let code = q.get("room") || "", strokes = [], outbox = [], current = null, eraser = false, since = 0, epoch = 0, busy = false, pending = {};
 $("#duel").hidden = !isDuel;
@@ -50,11 +51,11 @@ async function sync() {
   const send = outbox.slice(0, 20), extra = pending; pending = {};
   try {
     const r = await fetch("api/room", {method:"POST", headers:{"Content-Type":"application/json"}, signal: AbortSignal.timeout ? AbortSignal.timeout(15000) : undefined,
-      body: JSON.stringify({initData: tg.initData, room: code, since, epoch, strokes: send, ...extra})});
+      body: JSON.stringify({initData: tg.initData, room: code, find: isFind, since, epoch, strokes: send, ...extra})});
     const j = await r.json();
     if (!r.ok) throw new Error(j.error);
     if (code !== j.room) { code = j.room; strokes = []; since = 0; }
-    $("#invite").hidden = j.players.length === 2 || !j.bot;
+    $("#invite").hidden = isFind || j.players.length === 2 || !j.bot;
     $("#link").value = `https://t.me/${j.bot}?start=pair_${code}`;
     let changed = send.length > 0 || j.strokes.length > 0;
     outbox.splice(0, send.length);
@@ -63,7 +64,9 @@ async function sync() {
       strokes.push(...j.strokes); since = j.total; epoch = j.epoch;
       if (changed) draw();
     }
-    $("#who").textContent = j.players.length === 2 ? "👥 " + j.players.join(" и ") : "Ждём друга… отправь ему эту ссылку";
+    $("#who").textContent = j.players.length === 2 ? "👥 " + j.players.join(" и ") : isFind ? "🔎 Ищем соперника… Подожди, пока кто-нибудь тоже зайдёт" : "Ждём друга… отправь ему эту ссылку";
+    if (j.left_game) $("#who").textContent = j.rival + " вышел из игры";
+    $("#again").hidden = !(isFind && j.left_game);
     if (isDuel) showDuel(j);
   } catch (e) { $("#who").textContent = e.message || "Нет связи"; }
   busy = false;
@@ -72,11 +75,12 @@ function showDuel(j) {
   const d = j.duel, running = d && d.task;
   $("#form").hidden = !running;
   $("#start").hidden = !!(d && d.left > 0) || j.players.length < 2;
-  $("#score").textContent = d ? `Ты ${d.me} : ${d.other} Друг · ⏱ ${Math.ceil(d.left)} с` : "Кто больше решит за минуту?";
+  const rival = j.rival || "Соперник";
+  $("#score").textContent = d ? `Ты ${d.me} : ${d.other} ${rival} · ⏱ ${Math.ceil(d.left)} с` : "Кто больше решит за минуту?";
   let text = "";
   if (d && d.wait > 0) text = "Приготовься… " + Math.ceil(d.wait);
   else if (running) text = d.task;
-  else if (d) text = d.me > d.other ? "🏆 Ты победил!" : d.me < d.other ? "Друг победил. Реванш?" : "Ничья!";
+  else if (d) text = d.me > d.other ? "🏆 Ты победил!" : d.me < d.other ? rival + " победил. Реванш?" : "Ничья!";
   if ($("#task").textContent !== text) $("#task").textContent = text;
 }
 $("#form").onsubmit = e => { e.preventDefault(); if (!$("#ans").value) return; pending.answer = $("#ans").value; $("#ans").value = ""; strokes = []; draw(); sync(); };
@@ -86,5 +90,9 @@ $("#pen").onclick = () => tool(false); $("#eraser").onclick = () => tool(true);
 $("#clear").onclick = () => { strokes = []; outbox = []; if (!isDuel) pending.clear = true; draw(); };
 $("#copy").onclick = () => { $("#link").select(); try { navigator.clipboard.writeText($("#link").value); } catch (e) { document.execCommand("copy"); } $("#copy").textContent = "Готово ✓"; };
 window.onresize = resize; resize();
+$("#again").onclick = () => { code = ""; strokes = []; since = 0; sync(); };
+// без имени играть нельзя: выбираем его на карте уроков и возвращаемся
+fetch("api/enter", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({initData: tg.initData})})
+  .then(r => r.json()).then(j => { if (j.nick === "") { sessionStorage.setItem("after", location.href); location.href = "study_app.html" + location.hash; } }).catch(() => {});
 setInterval(() => { if (!document.hidden) sync(); }, 1000); sync();
 </script></body></html>

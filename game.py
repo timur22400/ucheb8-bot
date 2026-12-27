@@ -1,5 +1,5 @@
 """Огонёк, монеты, клан, питомец, главный экран и тест по теме."""
-import hashlib, json, os, secrets, time
+import asyncio, hashlib, json, os, random, re, secrets, sqlite3, time
 from datetime import datetime, timedelta, timezone
 
 import study_map as m
@@ -13,6 +13,10 @@ BACKGROUNDS = ["black", "cat", "hamster", "parrot"]
 SKINS = {"cat": {"gray": "серость"}}
 ENERGY = 20
 TRANSFER_MIN, TRANSFER_MAX = 50, 250
+SKIN_PRICE = 16
+FAT_STEP, FAT_STAGES = 25_000, 4  # каждые 25 кг набранного веса кот становится толще
+SLIM_AFTER, SLIM_GRAMS = 12, 200  # после 12 часов без еды теряет 200 г в час
+SURPRISE_CHANCE, SURPRISE_SIZE, SURPRISE_PASS, SURPRISE_SECONDS = 0.08, 4, 3, 120
 # предупреждение каждые 12 часов без еды; через час после четвёртого питомец умирает
 HUNGER_STEP, WARNINGS, LAST_HOUR = 12 * 3600, 4, 3600
 TEST_SIZE, TEST_PASS = 5, 4
@@ -32,13 +36,18 @@ def init():
         "CREATE TABLE IF NOT EXISTS clans (code TEXT PRIMARY KEY, owner INTEGER, name TEXT)",
         "CREATE TABLE IF NOT EXISTS clan_payouts (code TEXT, day TEXT, PRIMARY KEY (code, day))",
         "CREATE TABLE IF NOT EXISTS topic_tests (user_id INTEGER, prefix TEXT, passed INTEGER DEFAULT 0, PRIMARY KEY (user_id, prefix))",
+        "CREATE TABLE IF NOT EXISTS surprise (user_id INTEGER, prefix TEXT, body TEXT, started REAL, done INTEGER DEFAULT 0, PRIMARY KEY (user_id, prefix))",
     ):
         m.query(sql)
     have = {r[1] for r in m.query("PRAGMA table_info(players)")}
     for column, kind in (("skin", "TEXT DEFAULT ''"), ("fed_at", "REAL"), ("warned", "INTEGER DEFAULT 0"),
-                         ("dead", "TEXT DEFAULT ''"), ("energy", "INTEGER DEFAULT 20"), ("energy_day", "TEXT"), ("code", "TEXT")):
+                         ("dead", "TEXT DEFAULT ''"), ("energy", "INTEGER DEFAULT 20"), ("energy_day", "TEXT"), ("code", "TEXT"),
+                         ("nick", "TEXT"), ("nick_key", "TEXT"), ("lost", "INTEGER DEFAULT 0"), ("skin_owned", "INTEGER DEFAULT 0")):
         if column not in have:
             m.query(f"ALTER TABLE players ADD COLUMN {column} {kind}")
+            if column == "skin_owned":  # кто уже носит скин, у того он остаётся бесплатно
+                m.query("UPDATE players SET skin_owned=1 WHERE skin='gray'")
+    m.query("CREATE UNIQUE INDEX IF NOT EXISTS players_nick ON players(nick_key)")
     _ready.add(path)
 
 
@@ -97,9 +106,19 @@ def energy(user_id):
     return m.query("SELECT energy FROM players WHERE user_id=?", (user_id,))[0][0]
 
 
-def use_energy(user_id):
+def _energy_key(key):
+    return hashlib.sha256(f"energy|{key}".encode()).hexdigest()
+
+
+def energy_paid(user_id, key):
+    return bool(m.query("SELECT 1 FROM paid WHERE user_id=? AND key=?", (user_id, _energy_key(key))))
+
+
+def use_energy(user_id, key):
+    """Одна единица энергии за каждый пример; повторные попытки того же примера бесплатны."""
     energy(user_id)
-    change("UPDATE players SET energy=energy-1 WHERE user_id=? AND energy>0", (user_id,))
+    if change("INSERT OR IGNORE INTO paid VALUES (?,?)", (user_id, _energy_key(key))):
+        change("UPDATE players SET energy=energy-1 WHERE user_id=? AND energy>0", (user_id,))
 
 
 def reward(user_id, key, xp=0):
@@ -123,40 +142,58 @@ def spend(user_id, price):
 def info(user_id):
     player(user_id)
     starve(user_id)
-    coins, bg, pet, skin, dead = m.query("SELECT coins, bg, pet, skin, dead FROM players WHERE user_id=?", (user_id,))[0]
+    coins, bg, pet, skin, dead, owned, nick = m.query(
+        "SELECT coins, bg, pet, skin, dead, skin_owned, nick FROM players WHERE user_id=?", (user_id,))[0]
+    row = m.query("SELECT grams FROM pet_food WHERE user_id=? AND pet='cat'", (user_id,))
+    fat = max(0, min(FAT_STAGES, (row[0][0] - PETS["cat"][0]) // FAT_STEP)) if row else 0
     count, lit, frozen = streak(user_id)
     return {"coins": coins, "bg": bg, "animal": pet, "skin": skin or "", "dead": dead or "",
+            "skin_owned": bool(owned), "skin_price": SKIN_PRICE, "fat": fat, "nick": nick or "",
             "streak": count, "lit": lit, "frozen": frozen, "energy": energy(user_id)}
 
 
-# ---------- перевод монет ----------
-def my_code(user_id):
+# ---------- имена и перевод монет ----------
+def nick_key(name):
+    return name.casefold().replace("ё", "е")
+
+
+def nick_of(user_id):
     player(user_id)
-    code = m.query("SELECT code FROM players WHERE user_id=?", (user_id,))[0][0]
-    if not code:
-        code = secrets.token_hex(3).upper()
-        m.query("UPDATE players SET code=? WHERE user_id=?", (code, user_id))
-    return code
+    return m.query("SELECT nick FROM players WHERE user_id=?", (user_id,))[0][0] or ""
+
+
+def set_nick(user_id, name):
+    player(user_id)
+    name = str(name).strip()
+    if not re.fullmatch(r"[A-Za-zА-Яа-яЁё0-9_]{3,16}", name):
+        raise m.AIError("Имя: от 3 до 16 букв, цифр или _ без пробелов")
+    try:
+        m.query("UPDATE players SET nick=?, nick_key=? WHERE user_id=?", (name, nick_key(name), user_id))
+    except sqlite3.IntegrityError as exc:
+        raise m.AIError("Такое имя уже занято, придумай другое") from exc
+    return {"nick": name}
 
 
 def transfer(user_id, body):
-    """Без "amount" просто сообщает свой код. Возвращает ещё id получателя и текст для него."""
-    state = {"code": my_code(user_id), "min": TRANSFER_MIN, "max": TRANSFER_MAX}
+    """Без "amount" просто сообщает своё имя. Возвращает ещё id получателя и текст для него."""
+    state = {"min": TRANSFER_MIN, "max": TRANSFER_MAX}
     if "amount" not in body:
         return {**state, **info(user_id)}, None
     text = str(body["amount"]).strip()
     if not text.isdigit() or not TRANSFER_MIN <= int(text) <= TRANSFER_MAX:
         raise m.AIError(f"Перевести можно от {TRANSFER_MIN} до {TRANSFER_MAX} монет")
-    row = m.query("SELECT user_id, name FROM players WHERE code=?", (str(body.get("to", "")).strip().upper(),))
+    sender = nick_of(user_id)
+    if not sender:
+        raise m.AIError("Сначала выбери себе имя")
+    row = m.query("SELECT user_id, nick FROM players WHERE nick_key=?", (nick_key(str(body.get("to", "")).strip()),))
     if not row:
-        raise m.AIError("Нет ученика с таким кодом")
+        raise m.AIError("Нет ученика с таким именем")
     other, name = row[0]
     if other == user_id:
         raise m.AIError("Себе переводить нельзя")
     amount = int(text)
     spend(user_id, amount)
     m.query("UPDATE players SET coins=coins+? WHERE user_id=?", (amount, other))
-    sender = m.query("SELECT name FROM players WHERE user_id=?", (user_id,))[0][0]
     return {**state, **info(user_id), "sent": f"{name}: +{amount} монет"}, (other, f"💸 {sender} перевёл тебе {amount} монет 🪙")
 
 
@@ -174,6 +211,13 @@ def starve(user_id, now=None):
     if fed is None:  # у тех, кто завёл питомца раньше, отсчёт начинается сейчас
         m.query("UPDATE players SET fed_at=?, warned=0 WHERE user_id=?", (now, user_id))
         return False
+    # после 12 часов без еды питомец худеет, но не меньше стартового веса
+    lost = m.query("SELECT lost FROM players WHERE user_id=?", (user_id,))[0][0] or 0
+    over = int((now - fed) // 3600) - SLIM_AFTER
+    if over > lost:
+        m.query("UPDATE pet_food SET grams=MAX(?, grams-?) WHERE user_id=? AND pet=?",
+                (PETS[pet][0], SLIM_GRAMS * (over - lost), user_id, pet))
+        m.query("UPDATE players SET lost=? WHERE user_id=?", (over, user_id))
     if now - fed < HUNGER_STEP * WARNINGS + LAST_HOUR:
         return False
     if not change("UPDATE players SET pet='', dead=?, fed_at=NULL, warned=0 WHERE user_id=? AND pet=?", (pet, user_id, pet)):
@@ -241,12 +285,16 @@ def pet_action(user_id, body):
         skin = body["skin"]
         if skin and skin not in SKINS["cat"]:
             raise ValueError
+        if skin and not m.query("SELECT skin_owned FROM players WHERE user_id=?", (user_id,))[0][0]:
+            spend(user_id, SKIN_PRICE)
+            m.query("UPDATE players SET skin_owned=1 WHERE user_id=?", (user_id,))
         m.query("UPDATE players SET skin=? WHERE user_id=?", (skin, user_id))
     elif "choose" in body:
         pet = body["choose"]
         if pet not in PETS:
             raise ValueError
         # смена питомца не сбрасывает время кормления
+        m.query("UPDATE players SET lost=CASE WHEN pet='' THEN 0 ELSE lost END WHERE user_id=?", (user_id,))
         m.query("UPDATE players SET fed_at=CASE WHEN pet='' THEN ? ELSE fed_at END, "
                 "warned=CASE WHEN pet='' THEN 0 ELSE warned END, pet=? WHERE user_id=?", (time.time(), pet, user_id))
     elif body.get("feed"):
@@ -254,7 +302,7 @@ def pet_action(user_id, body):
         if not state["animal"]:
             raise m.AIError("Сначала выбери питомца")
         spend(user_id, FOOD_PRICE)
-        m.query("UPDATE players SET fed_at=?, warned=0 WHERE user_id=?", (time.time(), user_id))
+        m.query("UPDATE players SET fed_at=?, warned=0, lost=0 WHERE user_id=?", (time.time(), user_id))
         m.query("INSERT OR IGNORE INTO pet_food VALUES (?,?,?)", (user_id, state["animal"], state["grams"]))
         m.query("UPDATE pet_food SET grams=MIN(grams+?, ?) WHERE user_id=? AND pet=?",
                 (FOOD_GRAMS, state["max"], user_id, state["animal"]))
@@ -296,7 +344,7 @@ def clan_state(user_id):
     owner, name = m.query("SELECT owner, name FROM clans WHERE code=?", (code,))[0]
     day = datetime.now(NSK).date()
     members = []
-    for u, nick in m.query("SELECT user_id, name FROM players WHERE clan=?", (code,)):
+    for u, nick in m.query("SELECT user_id, IFNULL(nick, name) FROM players WHERE clan=?", (code,)):
         total = len(m.query("SELECT 1 FROM map_done WHERE user_id=?", (u,))) * m.XP_PER_EXAMPLE
         members.append({"name": nick, "today": day_xp(u, day), "xp": total, "me": u == user_id})
     members.sort(key=lambda x: (-x["today"], -x["xp"]))
@@ -370,22 +418,87 @@ async def topic_test(user_id, body):
     return {"tasks": [t["q"] for t in tasks], "need": TEST_PASS}
 
 
+async def check_all(tasks, answers):
+    async def one(i, task):
+        text = str(answers[i] if i < len(answers) else "").strip()[:500]
+        return (await m.check(task["q"], task["a"], answer=text))[0] if text else False
+    return await asyncio.gather(*(one(i, t) for i, t in enumerate(tasks)))
+
+
 async def topic_test_check(user_id, body):
     _, subject, _, prefix = _topic(body)
     row = m.query("SELECT body FROM map_lessons WHERE user_id=? AND lesson=?", (user_id, "test|" + prefix))
     tasks = json.loads(row[0][0])["tasks"]
-    answers, results = list(body["answers"]), []
-    for i, task in enumerate(tasks):
-        text = str(answers[i] if i < len(answers) else "").strip()[:500]
-        ok = (await m.check(task["q"], task["a"], answer=text))[0] if text else False
+    results = await check_all(tasks, list(body["answers"]))
+    for task, ok in zip(tasks, results):
         if ok:
             reward(user_id, f"test|{prefix}|{task['q']}")
         else:
             m.extras.add_mistake(user_id, subject, task)
-        results.append(ok)
     passed = sum(results) >= TEST_PASS
     if passed:
         m.query("INSERT OR REPLACE INTO topic_tests VALUES (?,?,1)", (user_id, prefix))
     # неудачный тест при следующей попытке составляется заново
     m.query("DELETE FROM map_lessons WHERE user_id=? AND lesson=?", (user_id, "test|" + prefix))
     return {"results": results, "score": sum(results), "total": len(tasks), "passed": passed}
+
+
+# ---------- внезапный мини-тест по пройденной теме ----------
+def surprise_due(user_id):
+    """Ждущий мини-тест или новый с шансом 8%. На каждую тему он бывает только один раз."""
+    player(user_id)
+    row = m.query("SELECT prefix FROM surprise WHERE user_id=? AND done=0 AND started IS NULL", (user_id,))
+    if row:
+        return row[0][0]
+    if random.random() >= SURPRISE_CHANCE:
+        return None
+    seen = {r[0] for r in m.query("SELECT prefix FROM surprise WHERE user_id=?", (user_id,))}
+    lessons = {r[0].rsplit("|", 1)[0] for r in m.query("SELECT DISTINCT lesson FROM map_done WHERE user_id=?", (user_id,))}
+    ready = sorted(p for p in lessons if p.count("|") == 2 and p not in seen and m.topic_done(user_id, p))
+    if not ready:
+        return None
+    prefix = random.choice(ready)
+    m.query("INSERT INTO surprise (user_id, prefix) VALUES (?,?)", (user_id, prefix))
+    return prefix
+
+
+async def surprise(user_id, body):
+    action = body.get("action")
+    if not action:
+        prefix = surprise_due(user_id)
+        if not prefix:
+            return {"due": False}
+        grade, subject, topic = prefix.split("|")
+        return {"due": True, "grade": grade, "subject": subject, "topic": topic}
+    row = m.query("SELECT prefix, body, started FROM surprise WHERE user_id=? AND done=0 ORDER BY started IS NULL LIMIT 1"
+                  if action == "start" else
+                  "SELECT prefix, body, started FROM surprise WHERE user_id=? AND done=0 AND started IS NOT NULL ORDER BY started DESC LIMIT 1",
+                  (user_id,))
+    if not row:
+        raise m.AIError("Этот мини-тест уже закрыт")
+    prefix, saved, started = row[0]
+    grade, subject, topic = prefix.split("|")
+    if action == "start":
+        if started is not None:
+            raise m.AIError("Этот мини-тест уже начат")
+        raw = await m.gemini(
+            f"Составь мини-тест: {grade} класс, предмет «{subject}», тема «{topic}». Ровно {SURPRISE_SIZE} коротких вопроса "
+            "обычного школьного уровня, ответ — число или одно-два слова. Без Markdown и LaTeX. "
+            'Верни только JSON-массив [{"q": "вопрос", "a": "ответ"}].', as_json=True)
+        try:
+            tasks = [{"q": str(x["q"]), "a": str(x["a"])} for x in raw][:SURPRISE_SIZE]
+        except (TypeError, KeyError) as exc:
+            raise m.AIError("Тест получился неверным. Нажми ещё раз.") from exc
+        if len(tasks) != SURPRISE_SIZE:
+            raise m.AIError("Тест получился неполным. Нажми ещё раз.")
+        m.query("UPDATE surprise SET body=?, started=? WHERE user_id=? AND prefix=?",
+                (json.dumps(tasks, ensure_ascii=False), time.time(), user_id, prefix))
+        return {"tasks": [t["q"] for t in tasks], "seconds": SURPRISE_SECONDS}
+    tasks = json.loads(saved)
+    # небольшой запас на отправку; ответы после времени не засчитываются
+    late = time.time() - started > SURPRISE_SECONDS + 20
+    if not change("UPDATE surprise SET done=1 WHERE user_id=? AND prefix=? AND done=0", (user_id, prefix)):
+        raise m.AIError("Этот мини-тест уже закрыт")
+    results = await check_all(tasks, [] if late else list(body["answers"]))
+    return {"results": results, "score": sum(results), "total": len(tasks), "passed": sum(results) >= SURPRISE_PASS,
+            "late": late, "grade": grade, "subject": subject, "topic": topic}

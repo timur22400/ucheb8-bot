@@ -34,6 +34,36 @@ def my_room(code, user_id, name):
     return create_room(user_id, name)
 
 
+def find_room(code, user_id, name):
+    """Подбор соперника: своя комната с соперником, иначе чужая ждущая, иначе ждём сами."""
+    now = time.time()
+    own = ROOMS.get(code)
+    if own and own.get("find") and user_id in own["players"]:
+        if len(own["players"]) == 2:
+            return code
+    else:
+        own, code = None, ""
+    for other, room in ROOMS.items():
+        # ждущий опрашивает сервер каждую секунду; кто молчит дольше, тот ушёл
+        if room.get("find") and other != code and len(room["players"]) == 1 \
+                and user_id not in room["players"] and now - room["used"] < 5:
+            if own:
+                del ROOMS[code]
+            join_room(other, user_id, name)
+            start_duel(ROOMS[other])
+            return other
+    if not own:
+        code = create_room(user_id, name)
+        ROOMS[code]["find"] = True
+    return code
+
+
+def start_duel(room):
+    now = time.time()
+    room["duel"] = {"begin": now + 3, "end": now + 3 + DUEL_SECONDS, "tasks": [],
+                    "score": {u: 0 for u in room["players"]}, "pos": {u: 0 for u in room["players"]}}
+
+
 def make_task():
     a, b, x = random.randint(2, 12), random.randint(2, 12), random.randint(-9, 12)
     kind = random.randrange(5)
@@ -53,11 +83,15 @@ def clean_stroke(s):
     return {"eraser": bool(s.get("eraser")), "points": points}
 
 
-def handle(user_id, body):
+def handle(user_id, body, name="Ты"):
     """Общий опрос комнаты: принимает новые штрихи или ответ, возвращает состояние."""
-    code = my_room(str(body.get("room") or ""), user_id, "Ты")
+    pick = find_room if body.get("find") else my_room
+    code = pick(str(body.get("room") or ""), user_id, name)
     room = ROOMS[code]
+    room["players"][user_id] = name
     now = room["used"] = time.time()
+    seen = room.setdefault("seen", {})
+    seen[user_id] = now
     if body.get("clear"):
         room["strokes"], room["epoch"] = [], room["epoch"] + 1
     for s in body.get("strokes", [])[:20]:
@@ -65,10 +99,13 @@ def handle(user_id, body):
             room["strokes"].append(clean_stroke(s))
     duel = room["duel"]
     if body.get("start") and len(room["players"]) == 2 and (not duel or now > duel["end"]):
-        duel = room["duel"] = {"begin": now + 3, "end": now + 3 + DUEL_SECONDS, "tasks": [],
-                               "score": {u: 0 for u in room["players"]}, "pos": {u: 0 for u in room["players"]}}
+        start_duel(room)
+        duel = room["duel"]
     since = int(body.get("since", 0)) if body.get("epoch") == room["epoch"] else 0
+    others = [u for u in room["players"] if u != user_id]
     out = {"room": code, "players": list(room["players"].values()), "epoch": room["epoch"],
+           "rival": room["players"][others[0]] if others else "",
+           "left_game": bool(others) and others[0] in seen and now - seen[others[0]] > 10,
            "strokes": room["strokes"][since:], "total": len(room["strokes"]), "duel": None}
     if duel:
         running = duel["begin"] <= now <= duel["end"]

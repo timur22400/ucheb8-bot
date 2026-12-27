@@ -247,7 +247,7 @@ CANVAS_HTML = """<!DOCTYPE html>
     function face(state) {
       const kind = state.animal || state.pet, box = document.getElementById("panel-face");
       box.textContent = PETS[kind][0];
-      if (kind === "cat" && state.skin) { const img = document.createElement("img"); img.src = "skin/" + state.skin; box.replaceChildren(img); }
+      if (kind === "cat" && state.skin) { const img = document.createElement("img"); img.src = "skin/" + (state.fat ? "fat" + state.fat : state.skin); box.replaceChildren(img); }
       return kind;
     }
     function show(text, then) {
@@ -373,6 +373,14 @@ CANVAS_HTML = """<!DOCTYPE html>
       window.Telegram.WebApp.confirmClose(true);
     }
     resize();
+    // при заходе на холст: выбор имени и внезапный мини-тест живут на карте уроков
+    if (!params.get("q")) {
+      call("enter", { initData: window.Telegram.WebApp.initData }).then(j => {
+        if (j.nick && !j.due) return;
+        if (!j.nick) sessionStorage.setItem("after", location.href);
+        location.href = "study_app.html" + location.hash;
+      }).catch(() => {});
+    }
   </script>
 </body>
 </html>"""
@@ -424,6 +432,7 @@ def apps_keyboard() -> InlineKeyboardMarkup:
         [web_button("✏️ Холст", f"canvas_app.html?{VERSION}")],
         [web_button("👥 Общий холст", f"room.html?mode=pair&{VERSION}"),
          web_button("⚔️ Дуэль", f"room.html?mode=duel&{VERSION}")],
+        [web_button("🎲 Найти соперника", f"room.html?mode=duel&find=1&{VERSION}")],
         [InlineKeyboardButton(text="💡 Идеи для бота", callback_data="idea"),
          InlineKeyboardButton(text="⚠️ Ошибка", callback_data="report")],
     ])
