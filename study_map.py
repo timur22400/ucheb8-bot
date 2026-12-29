@@ -13,6 +13,7 @@ from catalog import CATALOG, LABS
 MODEL = "gemini-3.5-flash-lite"
 SECOND_MODEL = "gemini-3.1-flash-lite"  # у каждой модели свой лимит запросов в минуту
 FALLBACK_MODEL = "gemini-flash-lite-latest"
+RESERVE_MODEL = "gemini-3.5-flash"  # самый последний запас: лимит у него маленький, зато отдельный
 COOLING = {}  # модель -> до какого момента она отдыхает после отказа по лимиту
 SMART_MODEL = "gemini-flash-latest"  # подсказки и замечания: меньше грамматических ошибок
 EDU_ONLY = ("Отвечай только на то, что изучают в школе, колледже, университете или институте. "
@@ -161,7 +162,7 @@ async def gemini(prompt: str = "", as_json: bool = False, image_b64: str = "", c
         payload.setdefault("generationConfig", {})["temperature"] = temperature
     status = 0
     # при перегрузке сразу пробуем запасную модель, паузы между попытками короткие
-    models = (SMART_MODEL if smart else MODEL, SECOND_MODEL, FALLBACK_MODEL, MODEL)
+    models = (SMART_MODEL if smart else MODEL, SECOND_MODEL, FALLBACK_MODEL, RESERVE_MODEL, MODEL)
     models = [x for x in models if COOLING.get(x, 0) <= time.monotonic()] or list(models)
     for attempt, model in enumerate(models):
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
@@ -184,7 +185,7 @@ async def gemini(prompt: str = "", as_json: bool = False, image_b64: str = "", c
         except (aiohttp.ClientError, asyncio.TimeoutError, KeyError, IndexError, ValueError) as exc:
             print(f"Gemini {model}: {type(exc).__name__}, {time.monotonic() - started:.1f} с", flush=True)
         if attempt < len(models) - 1:
-            await asyncio.sleep((0.3, 1.5, 3)[attempt])
+            await asyncio.sleep((0.3, 1, 2, 3)[attempt])
     print(f"Gemini не ответил, код {status}", flush=True)
     if status == 429:
         raise AIError("Сейчас слишком много запросов к нейросети. Подожди минуту и нажми ещё раз.")
