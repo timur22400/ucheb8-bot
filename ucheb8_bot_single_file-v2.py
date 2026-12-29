@@ -271,6 +271,11 @@ CANVAS_HTML = """<!DOCTYPE html>
     const PETS = {cat: "Мур! Отлично!", parrot: "Молодец! Мо-ло-дец!", hamster: "Ура, у тебя получилось!"};
     function face(state) {
       const kind = state.animal || state.pet, box = document.getElementById("panel-face");
+      if (state.mentor) {
+        const person = document.createElement("img"); person.src = "mentor/" + state.mentor;
+        box.replaceChildren(person);
+        return kind;
+      }
       const stage = (state.stages || {})[kind] || 0, img = document.createElement("img");
       img.src = kind === "cat" && state.skin ? "skin/" + (stage && state.skin === "gray" ? "fat" + stage : state.skin) : "pet/" + kind + stage;
       box.replaceChildren(img);
@@ -345,7 +350,7 @@ CANVAS_HTML = """<!DOCTYPE html>
         if (j.state && params.has("i")) {
           // пример из карты уроков: питомец хвалит или поправляет
           const kind = j.state.animal || j.state.pet;
-          show((j.correct ? PETS[kind] + " " + j.comment : "Давай поправим. " + j.comment) + rewards + " · энергии осталось: " + j.state.energy + " 🔋", next);
+          show((j.correct ? (j.state.mentor ? "Правильно!" : PETS[kind]) + " " + j.comment : "Давай поправим. " + j.comment) + rewards + " · энергии осталось: " + j.state.energy + " 🔋", next);
           face(j.state);
         } else {
           show((j.correct ? "🎉 Молодец! " : "Пока не так. ") + j.comment + rewards, next);

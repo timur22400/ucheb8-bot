@@ -11,6 +11,9 @@ button,input{font:inherit;border:0;border-radius:12px;padding:10px 14px;backgrou
 #top{padding:8px}
 #board{flex:1;width:100%;min-height:0;touch-action:none;background:#faf8f2 linear-gradient(#3b82f622 1px,#0000 1px) 0 0/28px 28px;background-image:linear-gradient(#3b82f622 1px,#0000 1px),linear-gradient(90deg,#3b82f622 1px,#0000 1px)}
 h2{margin:6px}
+#rating{max-height:38vh;overflow:auto;max-width:420px;margin:8px auto}
+#rating div{display:flex;justify-content:space-between;padding:4px 10px;border-bottom:1px solid #222b30}
+#rating .me{color:#58cc02;font-weight:700}
 [hidden]{display:none!important}
 </style></head><body>
 <div id="top">
@@ -19,7 +22,8 @@ h2{margin:6px}
   <div id="invite" hidden><input id="link" readonly style="width:70%"> <button id="copy">Скопировать</button></div>
   <div id="duel" hidden><h2 id="score"></h2><h2 id="task"></h2>
     <form id="form"><input id="ans" inputmode="text" autocomplete="off" placeholder="Ответ"> <button class="on">OK</button></form>
-    <button id="start" class="on">⚔️ Начать дуэль</button></div>
+    <button id="start" class="on">⚔️ Начать дуэль</button>
+    <div id="rating"></div></div>
   <button id="again" class="on" hidden>🎲 Найти другого</button>
   <button id="pen" class="on">✏️</button> <button id="eraser">🧽</button> <button id="clear">🗑️</button>
 </div>
@@ -72,8 +76,25 @@ async function sync() {
   } catch (e) { $("#who").textContent = e.message || "Нет связи"; }
   busy = false;
 }
+async function showTop() {
+  try {
+    const r = await fetch("api/top", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({initData: tg.initData})});
+    if (!r.ok) return;
+    const t = await r.json(), row = (left, right, cls) => {
+      const d = document.createElement("div"), a = document.createElement("span"), b = document.createElement("span");
+      a.textContent = left; b.textContent = right; d.className = cls || ""; d.append(a, b); return d;
+    };
+    $("#rating").replaceChildren(row("🏆 Топ 100", t.place ? `твоё место ${t.place} · ${t.elo}` : "у тебя 0", "me"),
+      ...t.top.map((p, i) => row(`${i + 1}. ${p.nick}`, p.elo, p.me ? "me" : "")));
+  } catch (e) {}
+}
+let wasRunning = false;
+if (isDuel) showTop();
 function showDuel(j) {
   const d = j.duel, running = d && d.task;
+  $("#rating").hidden = !!(d && d.left > 0);
+  if (wasRunning && d && !d.left) showTop();
+  wasRunning = !!(d && d.left > 0);
   $("#form").hidden = !running;
   $("#start").hidden = !!(d && d.left > 0) || j.players.length < 2;
   const rival = j.rival || "Соперник";
@@ -81,7 +102,7 @@ function showDuel(j) {
   let text = "";
   if (d && d.wait > 0) text = "Приготовься… " + Math.ceil(d.wait);
   else if (running) text = d.task;
-  else if (d) text = d.me > d.other ? "🏆 Ты победил!" : d.me < d.other ? rival + " победил. Реванш?" : "Ничья!";
+  else if (d) text = d.me > d.other ? "🏆 Ты победил!" + (d.gain ? ` +${d.gain} эло` : "") : d.me < d.other ? rival + " победил. Реванш?" : "Ничья!";
   if ($("#task").textContent !== text) $("#task").textContent = text;
 }
 $("#form").onsubmit = e => { e.preventDefault(); if (!$("#ans").value) return; pending.answer = $("#ans").value; $("#ans").value = ""; strokes = []; draw(); sync(); };

@@ -25,7 +25,7 @@ PERSISTENT = bool(os.getenv("RAILWAY_VOLUME_MOUNT_PATH")) or not os.getenv("RAIL
 # какой пробник положен каждому классу
 GRADE_EXAM = {"4": "vpr", "5": "vpr", "6": "vpr", "7": "vpr", "8": "vpr", "9": "oge", "10": "vpr", "11": "ege"}
 XP_PER_EXAMPLE = 25
-MAX_LEVEL = 400
+MAX_LEVEL = 500
 # сколько примеров на каждой из 6 ступеней
 STEPS = [3, 3, 4, 4, 5, 6]
 STEP_NAMES = ["Очень легко", "Легко", "Чуть сложнее", "Средне", "Как в контрольной", "Повышенный"]
@@ -40,8 +40,7 @@ PETS = ["cat", "parrot", "hamster"]
 COLORS = ["#58cc02", "#1cb0f6", "#ff9600", "#ce82ff", "#ff4b4b", "#ff86d0"]
 
 
-# цена уровней считается по 7–11 классам, чтобы новые классы не меняли уже набранные уровни
-TOTAL_EXAMPLES = sum(len(t) for n, g in CATALOG.items() if int(n) >= 7 for t in g.values()) * sum(STEPS)
+TOTAL_EXAMPLES = sum(len(t) for g in CATALOG.values() for t in g.values()) * sum(STEPS)
 TOTAL_XP = TOTAL_EXAMPLES * XP_PER_EXAMPLE
 
 
@@ -483,8 +482,11 @@ def setup_routes(app: web.Application, bot_token: str, free_task, send_message=N
 
     async def prefs(user_id, body):
         color, pet = body["color"], body["pet"]
-        if color not in COLORS or pet not in PETS:
+        mentor = body.get("mentor", "")
+        if color not in COLORS or pet not in PETS or mentor not in ("", *game.MENTORS):
             raise ValueError
+        game.player(user_id)
+        query("UPDATE players SET mentor=? WHERE user_id=?", (mentor, user_id))
         query("INSERT OR REPLACE INTO map_prefs VALUES (?,?,?)", (user_id, color, pet))
         return {}
 
@@ -697,6 +699,14 @@ def setup_routes(app: web.Application, bot_token: str, free_task, send_message=N
 
     app.router.add_get("/skin/{name}", skin)
 
+    async def mentor_picture(request):
+        name = request.match_info["name"]
+        if name not in game.MENTORS:
+            raise web.HTTPNotFound()
+        return web.FileResponse(Path(__file__).with_name(f"mentor_{name}.jpg"), headers={"Cache-Control": "max-age=604800"})
+
+    app.router.add_get("/mentor/{name}", mentor_picture)
+
     async def pet_picture(request):
         name = request.match_info["name"]
         if not re.fullmatch(r"(cat|hamster|parrot)[0-4]", name):
@@ -720,6 +730,9 @@ def setup_routes(app: web.Application, bot_token: str, free_task, send_message=N
             "Без Markdown и LaTeX, до 3000 знаков.")
         query("INSERT OR REPLACE INTO map_lessons VALUES (?,?,?)", (user_id, key, json.dumps({"text": text}, ensure_ascii=False)))
         return {"text": text}
+
+    async def top(user_id, body):
+        return game.rating(user_id)
 
     async def room(user_id, body):
         state = rooms.handle(user_id, body, game.nick_of(user_id) or "Ученик")
@@ -752,7 +765,7 @@ def setup_routes(app: web.Application, bot_token: str, free_task, send_message=N
         return web.FileResponse(Path(__file__).with_name("study_map.html"), headers={"Cache-Control": "no-store"})
 
     app.router.add_get("/study_app.html", page)
-    for name, handler in (("state", state), ("formulas", formulas), ("hint", hint), ("prefs", prefs), ("lesson", lesson), ("answer", answer), ("exam", exam), ("exam_check", exam_check), ("notes", notes), ("lab", lab), ("room", room)):
+    for name, handler in (("state", state), ("formulas", formulas), ("top", top), ("hint", hint), ("prefs", prefs), ("lesson", lesson), ("answer", answer), ("exam", exam), ("exam_check", exam_check), ("notes", notes), ("lab", lab), ("room", room)):
         app.router.add_post(f"/api/{name}", api(handler))
 
 

@@ -85,6 +85,7 @@ def clean_stroke(s):
 
 def handle(user_id, body, name="Ты"):
     """Общий опрос комнаты: принимает новые штрихи или ответ, возвращает состояние."""
+    import game  # здесь, а не сверху: game сам зависит от study_map, который подключает rooms
     pick = find_room if body.get("find") else my_room
     code = pick(str(body.get("room") or ""), user_id, name)
     room = ROOMS[code]
@@ -107,8 +108,15 @@ def handle(user_id, body, name="Ты"):
            "rival": room["players"][others[0]] if others else "",
            "left_game": bool(others) and others[0] in seen and now - seen[others[0]] > 10,
            "strokes": room["strokes"][since:], "total": len(room["strokes"]), "duel": None}
+    if len(room["players"]) == 2 and room.get("met") != set(room["players"]):
+        room["met"] = set(room["players"])
+        game.meet(*room["players"])
     if duel:
         running = duel["begin"] <= now <= duel["end"]
+        if now > duel["end"] and "winner" not in duel:  # рейтинг начисляется один раз
+            (first, a), (second, b) = duel["score"].items()
+            duel["winner"] = None if a == b else first if a > b else second
+            duel["gain"] = game.win_duel(duel["winner"]) if duel["winner"] else 0
 
         def task(n):
             while len(duel["tasks"]) <= n:
@@ -124,6 +132,7 @@ def handle(user_id, body, name="Ты"):
         out["duel"] = {
             "wait": max(0, duel["begin"] - now), "left": max(0, duel["end"] - max(now, duel["begin"])),
             "task": task(duel["pos"][user_id])[0] if running else "",
+            "gain": duel.get("gain", 0) if duel.get("winner") == user_id else 0,
             "me": duel["score"].get(user_id, 0),
             "other": sum(v for u, v in duel["score"].items() if u != user_id),
         }

@@ -93,6 +93,7 @@ textarea{width:100%;min-height:120px;font:inherit;color:#fff;background:#222b30;
 const tg = window.Telegram && Telegram.WebApp;
 if (tg) { tg.ready(); tg.expand(); tg.confirmClose(false); }
 const PETS = {cat:["Кот","Мур! Отлично!"], parrot:["Попугай","Молодец! Мо-ло-дец!"], hamster:["Хомяк","Ура, у тебя получилось!"]};
+const MENTORS = {musk:"Илон Маск", hawking:"Стивен Хокинг", einstein:"Эйнштейн", tesla:"Тесла"};
 const $ = s => document.querySelector(s);
 let S, pick = location.hash.includes("tgWebAppData") && !sessionStorage.getItem("back") ? null : JSON.parse(sessionStorage.getItem("pick") || "null");
 sessionStorage.removeItem("back");
@@ -208,6 +209,15 @@ function petFace(kind, cls) {
   img.src = petSrc(kind); img.alt = PETS[kind][0]; d.append(img);
   return d;
 }
+// помощник после правильного ответа: человек (без прыжков и без придуманных цитат) или питомец
+function mentorImg(key) {
+  const img = el("img","","skin"); img.src = "mentor/" + key; img.alt = MENTORS[key]; return img;
+}
+function helperFace(cls) {
+  if (!S.mentor) return petFace(S.pet, cls);
+  const d = el("div"); d.append(mentorImg(S.mentor)); return d;
+}
+const praise = () => S.mentor ? "Правильно! 🎉" : PETS[S.pet][1];
 // кнопки выбора питомца с маленькими фото
 function petButtons(current, click) {
   return Object.keys(PETS).map(k => {
@@ -368,8 +378,8 @@ async function runSurprise() {
         const r = await api("surprise", {action: "check", answers: inputs.map(i => i.value)});
         const marks = r.results.map((ok, n) => `${n+1}${ok ? "✅" : "❌"}`).join(" ");
         const go = () => { pick = {grade:r.grade, subject:r.subject, topic:r.topic}; sessionStorage.setItem("pick", JSON.stringify(pick)); $("#sheet").hidden = true; render(); };
-        if (r.passed) { confetti(60); sheet("Молодец! 🎉", petFace(S.pet, "win"), el("p", `${r.score} из ${r.total}: ${marks}`), el("p","Тему ты помнишь отлично!")); }
-        else sheet("Давай повторим чуть-чуть", petFace(S.pet, "pet"), el("p", `${r.score} из ${r.total}: ${marks}`), el("p",`Повтори тему «${r.topic}».`), el("button","📖 Повторить","on", go));
+        if (r.passed) { confetti(60); sheet("Молодец! 🎉", helperFace("win"), el("p", `${r.score} из ${r.total}: ${marks}`), el("p","Тему ты помнишь отлично!")); }
+        else sheet("Давай повторим чуть-чуть", helperFace("pet"), el("p", `${r.score} из ${r.total}: ${marks}`), el("p",`Повтори тему «${r.topic}».`), el("button","📖 Повторить","on", go));
       } catch (e) { sheet("Мини-тест", el("p", e.message)); }
     };
     const send = el("button","Сдать","on", finish);
@@ -468,7 +478,7 @@ function showTask(where, tasks, done, pics = [], at) {
       if (r.correct) {
         const level = S.level;
         Object.assign(S, r.state); render();
-        sheet(PETS[S.pet][1], petFace(S.pet, "win"),
+        sheet(praise(), helperFace("win"),
           el("p", r.comment), el("p", r.coins_gained ? "+1 монета 🪙" : ""), el("p", r.level_coins ? `Новый уровень! +${r.level_coins} монет 🪙` : "", "pop"), el("p", r.gained ? `+${r.gained} опыта ⚡` : "", "pop"),
           el("p", S.level > level ? `Новый уровень: ${S.level}! 🎆` : ""),
           el("button","Дальше","on", () => showTask(where, tasks, [...done, i], pics)));
@@ -519,7 +529,7 @@ function confetti(n) {
 }
 function celebrate() {
   confetti(60);
-  sheet("Ступень пройдена! 🎉", petFace(S.pet, "win"), el("h2", "⭐⭐⭐"), el("p", PETS[S.pet][1]),
+  sheet("Ступень пройдена! 🎉", helperFace("win"), el("h2", "⭐⭐⭐"), el("p", praise()),
     el("button","Дальше","on", () => $("#sheet").hidden = true));
 }
 function fixTask(where, done) {
@@ -561,7 +571,7 @@ async function practice(id, need) {
         const r = await api("practice_answer", {id, answer: input.value});
         if (!r.correct) { msg.textContent = "Пока не так. " + r.comment; send.disabled = false; return; }
         confetti(r.closed ? 60 : 25);
-        sheet(r.closed ? "Ошибка исправлена! 🎉" : `Верно! ${r.streak}/${need}`, petFace(S.pet, "win"),
+        sheet(r.closed ? "Ошибка исправлена! 🎉" : `Верно! ${r.streak}/${need}`, helperFace("win"),
           el("button","Дальше","on", () => r.closed ? openMistakes() : practice(id, need)));
       } catch (e) { msg.textContent = e.message; send.disabled = false; }
     });
@@ -589,7 +599,20 @@ async function openTransfer() {
       } catch (e) { msg.textContent = e.message; }
       send.disabled = false;
     });
-    sheet("Перевод монет", el("p", `Твоё имя: ${t.nick}. Монет: ${t.coins}.`), to, amount, send, msg);
+    const names = el("div","","row");
+    const offer = list => names.replaceChildren(...list.map(n => el("button", n, "", () => { to.value = n; names.replaceChildren(); amount.focus(); })));
+    let wait;
+    to.autocomplete = "off";
+    to.oninput = () => {
+      clearTimeout(wait);
+      wait = setTimeout(async () => {
+        const typed = to.value.trim();
+        try { offer(typed.length < 2 ? t.friends : (await api("transfer", {search: typed})).names); } catch (e) {}
+      }, 400);
+    };
+    offer(t.friends);
+    sheet("Перевод монет", el("p", `Твоё имя: ${t.nick}. Монет: ${t.coins}.`),
+      el("p", "Нажми на имя или начни его печатать. Это имя в боте, а не в Telegram."), to, names, amount, send, msg);
   } catch (e) { sheet("Не получилось", el("p", e.message)); }
 }
 function backgrounds() {
@@ -608,10 +631,14 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden && S)
 function menu() {
   const bar = el("div"); bar.id = "xp";
   const fill = el("i"); fill.style.width = (S.need ? 100 * S.into / S.need : 100) + "%"; bar.append(fill);
-  const save = () => { render(); menu(); api("prefs", {color:S.color, pet:S.pet}).catch(() => {}); };
+  const save = () => { render(); menu(); api("prefs", {color:S.color, pet:S.pet, mentor:S.mentor}).catch(() => {}); };
   const dots = el("div","","row"), pets = el("div","","row");
   dots.append(...S.colors.map(c => { const b = el("button", c === S.color ? "✓" : "", "dot", () => { S.color = c; save(); }); b.style.background = c; b.style.padding = 0; return b; }));
-  pets.append(...petButtons(S.pet, p => { S.pet = p; save(); }));
+  pets.append(...petButtons(S.mentor ? "" : S.pet, p => { S.pet = p; S.mentor = ""; save(); }));
+  pets.append(...Object.keys(MENTORS).map(k => {
+    const b = el("button","", S.mentor === k ? "on" : "", () => { S.mentor = k; save(); });
+    b.append(mentorImg(k)); b.title = MENTORS[k]; return b;
+  }));
   sheet("Меню", el("p", S.persistent ? "" : "⚠️ Диск не подключён: опыт сотрётся при обновлении бота."), el("h2", `Уровень ${S.level}`), el("p", `всего ${S.xp} опыта`), bar,
     el("p", S.need ? `${S.into} / ${S.need} опыта` : "Максимальный уровень!"),
     el("p","Фон"), backgrounds(), el("p","Цвет кружков"), dots, el("p","Помощник"), pets,

@@ -18,6 +18,7 @@ SKINS = {
     "fold": {"name": "Шотландская вислоухая", "level": 25},
 }
 LEVEL_COINS = 5
+MENTORS = ("musk", "hawking", "einstein", "tesla")  # помощники-люди: только хвалят, кормить их не надо
 ENERGY = 30
 ENERGY_GAIN, ENERGY_PERIOD, REFILL_PRICE = 15, 12 * 3600, 12
 TRANSFER_MIN, TRANSFER_MAX = 50, 250
@@ -42,6 +43,7 @@ def init():
         "CREATE TABLE IF NOT EXISTS paid (user_id INTEGER, key TEXT, PRIMARY KEY (user_id, key))",
         "CREATE TABLE IF NOT EXISTS xp_log (user_id INTEGER, xp INTEGER, created REAL)",
         "CREATE TABLE IF NOT EXISTS pet_food (user_id INTEGER, pet TEXT, grams INTEGER, PRIMARY KEY (user_id, pet))",
+        "CREATE TABLE IF NOT EXISTS contacts (user_id INTEGER, other INTEGER, PRIMARY KEY (user_id, other))",
         "CREATE TABLE IF NOT EXISTS clans (code TEXT PRIMARY KEY, owner INTEGER, name TEXT)",
         "CREATE TABLE IF NOT EXISTS clan_payouts (code TEXT, day TEXT, PRIMARY KEY (code, day))",
         "CREATE TABLE IF NOT EXISTS topic_tests (user_id INTEGER, prefix TEXT, passed INTEGER DEFAULT 0, PRIMARY KEY (user_id, prefix))",
@@ -53,6 +55,7 @@ def init():
                          ("dead", "TEXT DEFAULT ''"), ("energy", "INTEGER DEFAULT 20"), ("energy_day", "TEXT"), ("code", "TEXT"),
                          ("nick", "TEXT"), ("nick_key", "TEXT"), ("lost", "INTEGER DEFAULT 0"), ("skin_owned", "INTEGER DEFAULT 0"),
                          ("skins", "TEXT DEFAULT ''"), ("level_paid", "INTEGER"),
+                         ("mentor", "TEXT DEFAULT ''"), ("elo", "INTEGER DEFAULT 0"),
                          ("energy_at", "REAL"), ("warned_at", "REAL"), ("infinite", "INTEGER DEFAULT 0"),
                          ("free", "INTEGER DEFAULT 0"), ("admin", "INTEGER DEFAULT 0"), ("bonus_xp", "INTEGER DEFAULT 0")):
         if column not in have:
@@ -219,11 +222,11 @@ def info(user_id):
     player(user_id)
     level_bonus(user_id)
     starve(user_id)
-    coins, bg, pet, skin, dead, nick = m.query(
-        "SELECT coins, bg, pet, skin, dead, nick FROM players WHERE user_id=?", (user_id,))[0]
+    coins, bg, pet, skin, dead, nick, mentor = m.query(
+        "SELECT coins, bg, pet, skin, dead, nick, mentor FROM players WHERE user_id=?", (user_id,))[0]
     owned = owned_skins(user_id)
     count, lit, frozen = streak(user_id)
-    return {"coins": coins, "bg": bg, "animal": pet, "skin": skin or "", "dead": dead or "",
+    return {"mentor": mentor or "", "coins": coins, "bg": bg, "animal": pet, "skin": skin or "", "dead": dead or "",
             "skins": [{"id": k, "owned": k in owned, **v} for k, v in SKINS.items()], "stages": stages(user_id), "nick": nick or "",
             "streak": count, "lit": lit, "frozen": frozen, **energy_state(user_id)}
 
@@ -261,7 +264,10 @@ def set_nick(user_id, name):
 def transfer(user_id, body):
     """Без "amount" просто сообщает своё имя. Возвращает ещё id получателя и текст для него."""
     state = {"min": TRANSFER_MIN, "max": TRANSFER_MAX}
+    if "search" in body:
+        return {"names": find_names(user_id, str(body["search"]))}, None
     if "amount" not in body:
+        state["friends"] = friends(user_id)
         return {**state, **info(user_id)}, None
     text = str(body["amount"]).strip()
     if not text.isdigit() or not TRANSFER_MIN <= int(text) <= TRANSFER_MAX:
@@ -278,7 +284,54 @@ def transfer(user_id, body):
     amount = int(text)
     spend(user_id, amount)
     m.query("UPDATE players SET coins=coins+? WHERE user_id=?", (amount, other))
+    meet(user_id, other)
     return {**state, **info(user_id), "sent": f"{name}: +{amount} монет"}, (other, f"💸 {sender} перевёл тебе {amount} монет 🪙")
+
+
+# ---------- знакомые и рейтинг дуэлей ----------
+ELO_MAX, ELO_WIN = 1000, (5, 9)
+
+
+def meet(a, b):
+    """Запоминаем, с кем ученик играл или кому переводил: их имена предлагаются при переводе."""
+    init()
+    m.query("INSERT OR IGNORE INTO contacts VALUES (?,?),(?,?)", (a, b, b, a))
+
+
+def friends(user_id):
+    player(user_id)
+    rows = m.query(
+        "SELECT nick FROM players WHERE user_id<>? AND IFNULL(nick,'')<>'' AND ("
+        "user_id IN (SELECT other FROM contacts WHERE user_id=?) OR "
+        "clan=(SELECT clan FROM players WHERE user_id=? AND IFNULL(clan,'')<>'')) ORDER BY nick_key LIMIT 30",
+        (user_id, user_id, user_id))
+    return [r[0] for r in rows]
+
+
+def find_names(user_id, text):
+    key = nick_key(text.strip())
+    if len(key) < 2:
+        return []
+    rows = m.query("SELECT nick FROM players WHERE user_id<>? AND substr(nick_key,1,?)=? ORDER BY nick_key LIMIT 8",
+                   (user_id, len(key), key))
+    return [r[0] for r in rows]
+
+
+def win_duel(user_id):
+    """Начисляет победителю 5–9 очков рейтинга, не выше 1000; возвращает, сколько добавилось."""
+    player(user_id)
+    before = m.query("SELECT elo FROM players WHERE user_id=?", (user_id,))[0][0] or 0
+    after = min(ELO_MAX, before + random.randint(*ELO_WIN))
+    m.query("UPDATE players SET elo=? WHERE user_id=?", (after, user_id))
+    return after - before
+
+
+def rating(user_id):
+    player(user_id)
+    mine = m.query("SELECT elo FROM players WHERE user_id=?", (user_id,))[0][0] or 0
+    rows = m.query("SELECT nick, elo, user_id FROM players WHERE elo>0 ORDER BY elo DESC, nick_key LIMIT 100")
+    place = m.query("SELECT COUNT(*) FROM players WHERE elo>?", (mine,))[0][0] + 1 if mine else 0
+    return {"top": [{"nick": n or "Ученик", "elo": e, "me": u == user_id} for n, e, u in rows], "elo": mine, "place": place}
 
 
 # ---------- голод питомца ----------
