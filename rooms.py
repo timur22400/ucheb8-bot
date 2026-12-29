@@ -70,7 +70,7 @@ def make_task():
     if kind == 0:
         return f"{a * 3} × {b}", a * 3 * b
     if kind == 1:
-        return f"{a * b} : {a} + {x}", b + x
+        return f"{a * b} : {a} + {x if x >= 0 else f'(−{-x})'}", b + x
     if kind == 2:
         return f"Найди x: {a}x + {b} = {a * x + b}", x
     if kind == 3:

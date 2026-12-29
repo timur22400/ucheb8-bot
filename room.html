@@ -14,6 +14,7 @@ h2{margin:6px}
 [hidden]{display:none!important}
 </style></head><body>
 <div id="top">
+  <button id="home">⬅️ Домой</button>
   <div id="who">Подключаюсь…</div>
   <div id="invite" hidden><input id="link" readonly style="width:70%"> <button id="copy">Скопировать</button></div>
   <div id="duel" hidden><h2 id="score"></h2><h2 id="task"></h2>
@@ -34,7 +35,7 @@ function resize() { board.width = board.clientWidth; board.height = board.client
 function line(s) {
   const k = board.width / 1000;
   ctx.globalCompositeOperation = s.eraser ? "destination-out" : "source-over";
-  ctx.lineWidth = (s.eraser ? 40 : 4) * k; ctx.lineCap = ctx.lineJoin = "round"; ctx.strokeStyle = "#111827";
+  ctx.lineWidth = (s.eraser ? 66 : 4) * k; ctx.lineCap = ctx.lineJoin = "round"; ctx.strokeStyle = "#111827";
   ctx.beginPath();
   s.points.forEach((p, i) => i ? ctx.lineTo(p.x * k, p.y * k) : ctx.moveTo(p.x * k, p.y * k));
   if (s.points.length === 1) ctx.lineTo(s.points[0].x * k + .1, s.points[0].y * k);
@@ -90,6 +91,7 @@ $("#pen").onclick = () => tool(false); $("#eraser").onclick = () => tool(true);
 $("#clear").onclick = () => { strokes = []; outbox = []; if (!isDuel) pending.clear = true; draw(); };
 $("#copy").onclick = () => { $("#link").select(); try { navigator.clipboard.writeText($("#link").value); } catch (e) { document.execCommand("copy"); } $("#copy").textContent = "Готово ✓"; };
 window.onresize = resize; resize();
+$("#home").onclick = () => { location.href = "study_app.html" + location.hash; };
 $("#again").onclick = () => { code = ""; strokes = []; since = 0; sync(); };
 // без имени играть нельзя: выбираем его на карте уроков и возвращаемся
 fetch("api/enter", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({initData: tg.initData})})

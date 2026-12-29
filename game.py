@@ -1,6 +1,6 @@
 """Огонёк, монеты, клан, питомец, главный экран и тест по теме."""
 import asyncio, hashlib, json, os, random, re, secrets, sqlite3, time
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 import study_map as m
 
@@ -28,6 +28,7 @@ SURPRISE_CHANCE, SURPRISE_SIZE, SURPRISE_PASS, SURPRISE_SECONDS = 0.08, 4, 3, 12
 # предупреждение каждые 12 часов без еды; через час после четвёртого питомец умирает
 HUNGER_STEP, WARNINGS, LAST_HOUR = 12 * 3600, 4, 3600
 TEST_SIZE, TEST_PASS = 5, 4
+WEEKLY_FROM = date(2026, 12, 28)
 _ready = set()
 
 
@@ -316,12 +317,12 @@ def starve(user_id, now=None):
         m.query("UPDATE players SET fed_at=?, warned=0, warned_at=NULL WHERE user_id=?", (now, user_id))
         return False
     # ночью питомец не худеет; вес не опускается ниже стартового
-    over = int(awake_seconds(user_id, fed + SLIM_AFTER, now) // SLIM_EVERY)
+    over = max(0, int((awake_seconds(user_id, fed, now) - SLIM_AFTER) // SLIM_EVERY))
     if over > (lost or 0):
         m.query("UPDATE pet_food SET grams=MAX(?, grams-?) WHERE user_id=? AND pet=?",
                 (PETS[pet][0], SLIM_GRAMS * (over - (lost or 0)), user_id, pet))
         m.query("UPDATE players SET lost=? WHERE user_id=?", (over, user_id))
-    if (warned or 0) < WARNINGS or not warned_at or now - warned_at < LAST_HOUR or awake_hour(user_id, now) is None:
+    if (warned or 0) < WARNINGS or not warned_at or awake_seconds(user_id, warned_at, now) < LAST_HOUR or awake_hour(user_id, now) is None:
         return False
     if not change("UPDATE players SET pet='', dead=?, fed_at=NULL, warned=0, warned_at=NULL WHERE user_id=? AND pet=?",
                   (pet, user_id, pet)):
@@ -345,7 +346,9 @@ def hunger(now=None):
         if warned and not warned_at:
             m.query("UPDATE players SET warned_at=? WHERE user_id=?", (now, user_id))
             continue
-        if hour is None or warned >= WARNINGS or now - fed < HUNGER_STEP or (warned and now - warned_at < HUNGER_STEP):
+        hungry = awake_seconds(user_id, fed, now)
+        if hour is None or warned >= WARNINGS or hungry < HUNGER_STEP or (
+                warned and awake_seconds(user_id, warned_at, now) < HUNGER_STEP):
             continue
         # после последнего предупреждения должен остаться целый час не во сне
         if warned == WARNINGS - 1 and hour >= AWAKE_TO - 1:
@@ -353,7 +356,7 @@ def hunger(now=None):
         level = warned + 1
         m.query("UPDATE players SET warned=?, warned_at=? WHERE user_id=?", (level, now, user_id))
         tail = ("Остался 1 час: покорми сейчас, или он умрёт!" if level == WARNINGS
-                else f"Его не кормили {int((now - fed) // 3600)} часов.")
+                else f"Его не кормили {int(hungry // 3600)} часов.")
         out.append((user_id, f"🍖 {PET_NAMES[pet]} голоден! Предупреждение {level} из {WARNINGS}. {tail}"))
     return out
 
@@ -388,7 +391,7 @@ def pet_state(user_id):
         grams = row[0][0] if row else PETS[pet][0]
     fed = m.query("SELECT fed_at FROM players WHERE user_id=?", (user_id,))[0][0]
     spent = m.query("SELECT spent FROM pet_food WHERE user_id=? AND pet=?", (user_id, pet))
-    return {**data, "fed_ago": int(time.time() - fed) if pet and fed else 0, "spent": (spent[0][0] or 0) if spent else 0, "grams": grams, "max": PETS[pet][1] if pet else 0, "price": FOOD_PRICE, "portion": FOOD_GRAMS}
+    return {**data, "fed_ago": int(awake_seconds(user_id, fed, time.time())) if pet and fed else 0, "spent": (spent[0][0] or 0) if spent else 0, "grams": grams, "max": PETS[pet][1] if pet else 0, "price": FOOD_PRICE, "portion": FOOD_GRAMS}
 
 
 def pet_action(user_id, body):
@@ -431,21 +434,28 @@ def clan_of(user_id):
     return m.query("SELECT clan FROM players WHERE user_id=?", (user_id,))[0][0]
 
 
-def day_xp(user_id, day):
-    start = datetime(day.year, day.month, day.day, tzinfo=NSK).timestamp()
+def week_start(day):
+    return day - timedelta(days=day.weekday())
+
+
+def week_xp(user_id, monday):
+    start = datetime(monday.year, monday.month, monday.day, tzinfo=NSK).timestamp()
     return m.query("SELECT IFNULL(SUM(xp),0) FROM xp_log WHERE user_id=? AND created>=? AND created<?",
-                   (user_id, start, start + 86400))[0][0]
+                   (user_id, start, start + 7 * 86400))[0][0]
 
 
 def payouts():
-    """Награды за вчерашний день (по Новосибирску). Безопасно вызывать сколько угодно раз."""
+    """Награды за прошлую неделю, с понедельника по воскресенье (по Новосибирску).
+    Безопасно вызывать сколько угодно раз."""
     init()
-    day = datetime.now(NSK).date() - timedelta(days=1)
+    monday = week_start(datetime.now(NSK).date()) - timedelta(days=7)
     won = []
+    if monday < WEEKLY_FROM:  # более ранние дни уже оплачены по старому, ежедневному правилу
+        return won
     for (code,) in m.query("SELECT code FROM clans"):
-        if not change("INSERT OR IGNORE INTO clan_payouts VALUES (?,?)", (code, day.isoformat())):
+        if not change("INSERT OR IGNORE INTO clan_payouts VALUES (?,?)", (code, "w" + monday.isoformat())):
             continue
-        scores = [(day_xp(u, day), u) for (u,) in m.query("SELECT user_id FROM players WHERE clan=?", (code,))]
+        scores = [(week_xp(u, monday), u) for (u,) in m.query("SELECT user_id FROM players WHERE clan=?", (code,))]
         for place, ((xp, user_id), prize) in enumerate(zip(sorted(scores, reverse=True), PRIZES), 1):
             if xp > 0:
                 m.query("UPDATE players SET coins=coins+? WHERE user_id=?", (prize, user_id))
@@ -458,12 +468,12 @@ def clan_state(user_id):
     if not code:
         return {**info(user_id), "clan": None, "price": CLAN_PRICE}
     owner, name = m.query("SELECT owner, name FROM clans WHERE code=?", (code,))[0]
-    day = datetime.now(NSK).date()
+    monday = week_start(datetime.now(NSK).date())
     members = []
     for u, nick in m.query("SELECT user_id, IFNULL(nick, name) FROM players WHERE clan=?", (code,)):
         total = m.state_of(u)["xp"]
-        members.append({"name": nick, "today": day_xp(u, day), "xp": total, "me": u == user_id})
-    members.sort(key=lambda x: (-x["today"], -x["xp"]))
+        members.append({"name": nick, "week": week_xp(u, monday), "xp": total, "me": u == user_id})
+    members.sort(key=lambda x: (-x["week"], -x["xp"]))
     link = f"https://t.me/{os.getenv('BOT_USERNAME', '')}?start=clan_{code}" if owner == user_id else ""
     return {**info(user_id), "clan": name, "members": members, "link": link, "owner": owner == user_id,
             "size": CLAN_SIZE, "prizes": PRIZES}

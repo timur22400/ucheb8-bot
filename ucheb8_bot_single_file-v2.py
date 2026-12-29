@@ -53,6 +53,7 @@ def init_db() -> None:
         db("ALTER TABLE users ADD COLUMN remind_time TEXT DEFAULT '21:00'")
     if "reminded_on" not in columns:
         db("ALTER TABLE users ADD COLUMN reminded_on TEXT DEFAULT ''")
+    db("CREATE TABLE IF NOT EXISTS app_msgs (chat_id INTEGER PRIMARY KEY, message_id INTEGER)")
     extras.init()
 
 
@@ -186,7 +187,7 @@ CANVAS_HTML = """<!DOCTYPE html>
       ink.lineCap = "round";
       ink.lineJoin = "round";
       if (s.tool === "eraser") {
-        ink.globalCompositeOperation = "destination-out"; ink.strokeStyle = "#000"; ink.lineWidth = 22;
+        ink.globalCompositeOperation = "destination-out"; ink.strokeStyle = "#000"; ink.lineWidth = 36;
       } else if (s.tool === "pencil") {
         ink.strokeStyle = "rgba(55, 65, 81, 0.65)"; ink.lineWidth = 2;
       } else {
@@ -309,6 +310,11 @@ CANVAS_HTML = """<!DOCTYPE html>
         location.href = "study_app.html" + location.hash;
       };
       document.getElementById("toolbar").prepend(back);
+    } else {
+      const home = document.createElement("button");
+      home.textContent = "⬅️ Домой";
+      home.onclick = () => { location.href = "study_app.html" + location.hash; };
+      document.getElementById("toolbar").prepend(home);
     }
     if (params.has("i")) {
       const hint = document.createElement("button");
@@ -462,6 +468,21 @@ def web_button(text: str, page: str) -> InlineKeyboardButton:
     return InlineKeyboardButton(text=text, web_app=WebAppInfo(url=f"{BASE_URL}/{page}"))
 
 
+def remember_apps(sent):
+    db("INSERT OR REPLACE INTO app_msgs VALUES (?,?)", (sent.chat.id, sent.message_id))
+    return sent
+
+
+async def refresh_keyboards(bot) -> None:
+    """После обновления бота меняет кнопки в последнем сообщении у каждого, без /start и без новых сообщений."""
+    for chat_id, message_id in db("SELECT chat_id, message_id FROM app_msgs"):
+        try:
+            await bot.edit_message_reply_markup(chat_id=chat_id, message_id=message_id, reply_markup=apps_keyboard(chat_id))
+        except Exception:  # кнопки не изменились, сообщение удалено или бот заблокирован
+            pass
+        await asyncio.sleep(0.1)
+
+
 def apps_keyboard(user_id: int = 0) -> InlineKeyboardMarkup:
     # кнопку панели видит только создатель и те, кому он её выдал
     extra = [[web_button("🛠 Панель создателя", f"admin.html?{VERSION}")]] if user_id and game.is_admin(user_id) else []
@@ -579,19 +600,19 @@ async def cmd_start(message: Message) -> None:
     game.player(u.id, u.first_name or "")
     args = (message.text or "").split(maxsplit=1)
     if len(args) == 2 and args[1].startswith("clan_"):
-        await message.answer(game.join_clan(u.id, args[1][5:]), reply_markup=apps_keyboard(u.id))
+        remember_apps(await message.answer(game.join_clan(u.id, args[1][5:]), reply_markup=apps_keyboard(u.id)))
         return
     if len(args) == 2 and args[1].startswith("pair_"):
         if rooms.join_room(args[1][5:], u.id, (u.first_name or "Друг")[:30]):
-            await message.answer("Ты в паре! Открывай «Общий холст» или «Дуэль».", reply_markup=apps_keyboard(u.id))
+            remember_apps(await message.answer("Ты в паре! Открывай «Общий холст» или «Дуэль».", reply_markup=apps_keyboard(u.id)))
         else:
-            await message.answer("Эта комната занята или закрыта. Попроси новую ссылку.", reply_markup=apps_keyboard(u.id))
+            remember_apps(await message.answer("Эта комната занята или закрыта. Попроси новую ссылку.", reply_markup=apps_keyboard(u.id)))
         return
     await message.answer(
         f"Привет, {html.escape(u.first_name or 'друг')}! Задания теперь в карте уроков.\n"
         "Можно прислать фото задания или задать вопрос прямо сюда.",
         reply_markup=main_reply_keyboard())
-    await message.answer("Открывай:", reply_markup=apps_keyboard(u.id))
+    remember_apps(await message.answer("Открывай:", reply_markup=apps_keyboard(u.id)))
 
 
 @dp.message(Command("pair", "next"))
@@ -600,7 +621,7 @@ async def cmd_start(message: Message) -> None:
 async def open_apps(message: Message) -> None:
     ensure_user(message.from_user)
     tutor_sessions.pop(message.from_user.id, None)
-    await message.answer("Всё здесь:", reply_markup=apps_keyboard(message.from_user.id))
+    remember_apps(await message.answer("Всё здесь:", reply_markup=apps_keyboard(message.from_user.id)))
     await message.answer("Кнопки снизу обновлены.", reply_markup=main_reply_keyboard())
 
 
@@ -725,7 +746,7 @@ async def cb_tutor(call: CallbackQuery) -> None:
 async def cb_old(call: CallbackQuery) -> None:
     """Кнопки из старых сообщений."""
     await call.answer()
-    await call.message.answer("Эта кнопка устарела. Задания теперь в карте уроков.", reply_markup=apps_keyboard(call.from_user.id))
+    remember_apps(await call.message.answer("Эта кнопка устарела. Задания теперь в карте уроков.", reply_markup=apps_keyboard(call.from_user.id)))
 
 
 @dp.message(F.text)
@@ -753,7 +774,7 @@ async def handle_text(message: Message) -> None:
     else:
         if await too_fast(message, u.id):
             return
-        reply = await ask_gemini(message.text, "Ты дружелюбный репетитор для школьника 7–11 класса. "
+        reply = await ask_gemini(message.text, "Ты дружелюбный репетитор для школьника 1–11 класса. "
                                  "Объясняй по-русски кратко и по шагам, без Markdown и LaTeX. " + study_map.EDU_ONLY)
         await message.answer(reply, reply_markup=InlineKeyboardMarkup(inline_keyboard=[
             [web_button("📚 Порешать в карте уроков", f"study_app.html?{VERSION}")]]))
@@ -766,12 +787,12 @@ async def reminder_loop(bot: Bot) -> None:
             now = datetime.now(NSK)
             for user_id, place, prize in game.payouts():
                 try:
-                    await bot.send_message(user_id, f"🛡️ Вчера ты занял {place} место в клане: +{prize} монет 🪙")
+                    await bot.send_message(user_id, f"🛡️ На прошлой неделе ты занял {place} место в клане: +{prize} монет 🪙")
                 except Exception as exc:
                     print(f"Награда без сообщения: {type(exc).__name__}", flush=True)
             for user_id, text in game.hunger():
                 try:
-                    await bot.send_message(user_id, text, reply_markup=apps_keyboard(user_id))
+                    remember_apps(await bot.send_message(user_id, text, reply_markup=apps_keyboard(user_id)))
                 except Exception as exc:
                     print(f"Про питомца не отправлено: {type(exc).__name__}", flush=True)
             today, clock = now.strftime("%Y-%m-%d"), now.strftime("%H:%M")
@@ -779,8 +800,8 @@ async def reminder_loop(bot: Bot) -> None:
                                  "AND IFNULL(reminded_on,'')<>?", (clock, today)):
                 db("UPDATE users SET reminded_on=? WHERE user_id=?", (today, user_id))
                 try:
-                    await bot.send_message(user_id, "✏️ Время позаниматься! Открой холст или карту уроков и реши хотя бы один пример ⚡",
-                                           reply_markup=apps_keyboard(user_id))
+                    remember_apps(await bot.send_message(user_id, "✏️ Время позаниматься! Открой холст или карту уроков и реши хотя бы один пример ⚡",
+                                           reply_markup=apps_keyboard(user_id)))
                 except Exception as exc:
                     print(f"Напоминание не отправлено: {type(exc).__name__}", flush=True)
         except Exception:
@@ -806,10 +827,12 @@ async def main() -> None:
     await bot.set_chat_menu_button(menu_button=MenuButtonWebApp(
         text="Учёба", web_app=WebAppInfo(url=f"{BASE_URL}/study_app.html?{VERSION}")))
     reminder_task = asyncio.create_task(reminder_loop(bot))
+    refresh_task = asyncio.create_task(refresh_keyboards(bot))
     try:
         await dp.start_polling(bot)
     finally:
         reminder_task.cancel()
+        refresh_task.cancel()
         await bot.session.close()
         await runner.cleanup()
 

@@ -22,6 +22,7 @@
 })();
 </script>
 <style>
+#path{padding-bottom:90px}
 :root{--c:#58cc02}
 *{box-sizing:border-box}
 body{margin:0;background:#000;color:#fff;font-family:system-ui,sans-serif;text-align:center}
@@ -76,6 +77,9 @@ button.skin,#energy{cursor:pointer}
 @keyframes pop{0%{opacity:0;transform:scale(.2)}70%{transform:scale(1.25)}}
 .confetti{position:fixed;top:-20px;z-index:5;pointer-events:none;width:10px;height:16px;animation:fall linear forwards}
 .node button:not(:disabled):active{transform:translateY(5px);box-shadow:none}
+.paper{background:#faf8f2 linear-gradient(#3b82f62e 1px,#0000 1px) 0 0/28px 28px;background-image:linear-gradient(#3b82f62e 1px,#0000 1px),linear-gradient(90deg,#3b82f62e 1px,#0000 1px);color:#111827;border-radius:14px;padding:14px;margin:12px auto;max-width:600px;text-align:left;line-height:1.6}
+.paper .big{font:700 21px ui-monospace,monospace;border:2px solid #111827;border-radius:10px;padding:8px;text-align:center;white-space:pre-wrap}
+.paper img{width:100%;max-height:240px}
 .def{border-left:4px solid var(--c);padding-left:10px;font-weight:600}
 .formula{background:#000;border:2px dashed var(--c);border-radius:10px;padding:8px;margin:6px 0;font:700 19px ui-monospace,monospace;white-space:pre-wrap}
 textarea{width:100%;min-height:120px;font:inherit;color:#fff;background:#222b30;border:0;border-radius:12px;padding:10px}
@@ -162,6 +166,18 @@ async function openLab(where, title) {
     }));
   } catch (e) { sheet("Не получилось", el("p", e.message)); }
 }
+async function openFormulas() {
+  sheet("Секунду…", el("p","Вывожу все формулы с доказательствами"));
+  try {
+    const {items} = await api("formulas", pick);
+    sheet("📐 Формулы и доказательства", ...items.map(x => {
+      const d = el("div","","paper");
+      d.append(el("h3", x.title), el("div", x.formula, "big"), el("p", x.letters), picture(x.svg), el("b", "Доказательство"),
+        ...x.proof.map((p, n) => el("p", `${n + 1}) ${p}`)));
+      return d;
+    }), el("p","Листы составляет нейросеть. Если заметил ошибку, сообщи через Меню."));
+  } catch (e) { sheet("Не получилось", el("p", e.message)); }
+}
 async function openNotes() {
   sheet("Секунду…", el("p","Собираю конспект"));
   try { const t = el("div", (await api("notes", pick)).text); t.id = "text"; sheet("📒 Конспект", t); }
@@ -177,7 +193,11 @@ function home() {
     pick = {grade:r.grade, subject:r.subject, topic:r.topic};
     sessionStorage.setItem("pick", JSON.stringify(pick)); render();
   })));
-  $("#path").replaceChildren(hello, next);
+  const go = page => () => { sessionStorage.setItem("back", 1); location.href = page + location.hash; };
+  const more = el("div","","hello list");
+  more.append(el("h3","Все разделы"), el("button","✏️ Холст","", go("canvas_app.html")), el("button","👥 Общий холст","", go("room.html?mode=pair")),
+    el("button","⚔️ Дуэль","", go("room.html?mode=duel")), el("button","🎲 Найти соперника","", go("room.html?mode=duel&find=1")));
+  $("#path").replaceChildren(hello, next, more);
 }
 function petSrc(kind, stage) {
   const n = stage === undefined ? (S.stages || {})[kind] || 0 : stage;
@@ -235,6 +255,10 @@ function render() {
     b.disabled = step > 0 && !open;
     b.title = step ? S.names[step-1] : "Объяснение темы";
     node.append(b); path.append(node);
+    if (!step) {
+      const extra = el("div","","node"), f = el("button", "📐", "", openFormulas);
+      f.title = "Все формулы с доказательствами"; extra.style.transform = "translateX(40px)"; extra.append(f); path.append(extra);
+    }
     if (step) open = open && done >= count;
   });
   [["📝", "Тест по теме", openTest], ["📒", "Конспект темы", openNotes]].forEach(([icon, title, click]) => {
@@ -276,8 +300,8 @@ async function openClan(action) {
         el("button","Создать","on", () => name.value.trim() ? openClan({create: name.value}) : msg.textContent = "Придумай название"), msg,
         el("p","Вступить в клан друга можно бесплатно по его ссылке."));
     }
-    const rows = c.members.map((x, n) => el("p", `${n+1}. ${x.name}${x.me ? " (ты)" : ""} · сегодня +${x.today} · всего ${x.xp} опыта`));
-    const parts = [el("p", `${c.members.length} из ${c.size}. Каждый день за 1–3 место: ${c.prizes.join(", ")} монет.`), ...rows];
+    const rows = c.members.map((x, n) => el("p", `${n+1}. ${x.name}${x.me ? " (ты)" : ""} · за неделю +${x.week} · всего ${x.xp} опыта`));
+    const parts = [el("p", `${c.members.length} из ${c.size}. Каждый понедельник за 1–3 место по опыту за прошлую неделю: ${c.prizes.join(", ")} монет.`), ...rows];
     if (c.link) {
       const link = el("input"); link.value = c.link; link.readOnly = true; link.style.width = "100%";
       parts.push(el("p","Ссылка для друзей (видишь только ты):"), link, el("button","Скопировать","on", () => { link.select(); try { navigator.clipboard.writeText(c.link); } catch (e) { document.execCommand("copy"); } }));
@@ -361,10 +385,14 @@ async function runSurprise() {
 }
 // счётчик времени без еды идёт прямо на экране
 function hungerClock(ago) {
-  const p = el("p"), start = Date.now() - ago * 1000;
+  const p = el("p");
+  let ms = ago * 1000, last = Date.now();
   const tick = () => {
-    const s = Math.floor((Date.now() - start) / 1000);
-    p.textContent = `Без еды: ${Math.floor(s / 3600)} ч ${Math.floor(s / 60) % 60} мин ${s % 60} с`;
+    const now = Date.now(), hour = new Date().getHours(), night = hour < 12 || hour >= 23;
+    if (!night) ms += now - last;
+    last = now;
+    const s = Math.floor(ms / 1000);
+    p.textContent = `Без еды: ${Math.floor(s / 3600)} ч ${Math.floor(s / 60) % 60} мин ${s % 60} с` + (night ? " · ночью счётчик стоит" : "");
   };
   tick();
   const timer = setInterval(() => p.isConnected ? tick() : clearInterval(timer), 1000);
@@ -380,6 +408,12 @@ function battery() {
       catch (e) { msg.textContent = e.message; }
     }));
   sheet("Батарея", ...parts, msg);
+}
+let feeding = false, fedAt = 0;
+async function feed() {
+  if (feeding || Date.now() - fedAt < 800) return;
+  feeding = true; fedAt = Date.now(); unlockSound();
+  try { await openPet({feed: true}); } finally { feeding = false; }
 }
 async function openPet(action) {
   try {
@@ -405,8 +439,8 @@ async function openPet(action) {
       skins.append(el("button","Обычный", p.skin ? "" : "on", () => openPet({skin: ""})), ...buttons);
     }
     sheet("🐾 Питомец", face, el("h2", kg(p.grams)), el("p", `Можно откормить до ${kg(p.max)} · на рост потрачено: ${p.spent} 🪙`), hungerClock(p.fed_ago),
-      el("p", "После 12 часов без еды худеет на 500 г за каждые следующие 6 часов. Ночью, с 23:00 до 12:00, не худеет и не получает предупреждений. После 4-го предупреждения остаётся 1 час."),
-      el("button", `🍖 Корм: +${p.portion} г за ${p.price} монеты`, "on", () => { unlockSound(); openPet({feed: true}); }), ...(p.animal === "cat" ? [el("p","Скин:"), skins] : []), el("p","Сменить питомца:"), choose);
+      el("p", "После 12 часов без еды худеет на 500 г за каждые следующие 6 часов. Ночью, с 23:00 до 12:00, счётчик стоит: эти часы не считаются. После 4-го предупреждения остаётся 1 час."),
+      el("button", `🍖 Корм: +${p.portion} г за ${p.price} монеты`, "on", () => feed()), ...(p.animal === "cat" ? [el("p","Скин:"), skins] : []), el("p","Сменить питомца:"), choose);
     if (action && action.feed && p.animal === "cat") meow(p.grams / 1000);
   } catch (e) { sheet("Питомец", el("p", e.message), el("button","Назад","", () => openPet())); }
 }
@@ -589,7 +623,9 @@ function menu() {
 $("#menu").onclick = () => S && menu();
 function examButtons(grade, subject) {
   const d = el("div","","row");
-  const [kind, name] = {7:["vpr","ВПР"], 8:["vpr","ВПР"], 9:["oge","ОГЭ"], 10:["vpr","ВПР"], 11:["ege","ЕГЭ"]}[grade];
+  const exam = {4:["vpr","ВПР"], 5:["vpr","ВПР"], 6:["vpr","ВПР"], 7:["vpr","ВПР"], 8:["vpr","ВПР"], 9:["oge","ОГЭ"], 10:["vpr","ВПР"], 11:["ege","ЕГЭ"]}[grade];
+  if (!exam) return "";
+  const [kind, name] = exam;
   d.append(el("button", "📝 Пробный " + name, "on", () => startExam({grade, subject, kind}, name)));
   return d;
 }
