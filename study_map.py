@@ -253,6 +253,9 @@ async def get_lesson(user_id, body, ahead=False):
         return await load_lesson(user_id, owner, grade, subject, topic, step, key)
 
 
+WORD_SUBJECTS = ("Русский язык", "Английский язык", "Литература", "Литературное чтение")
+
+
 async def load_lesson(user_id, owner, grade, subject, topic, step, key):
     row = query("SELECT body FROM map_lessons WHERE user_id=? AND lesson=?", (owner, key))
     # старые слишком сложные наборы последних ступеней составляем заново
@@ -260,6 +263,9 @@ async def load_lesson(user_id, owner, grade, subject, topic, step, key):
     old = json.loads(row[0][0]) if row and step else {}
     stale = bool(old) and ((step >= 4 and old.get("lvl", 0) < 2) or (
         old.get("lvl", 0) < 3 and not all(pictures_ok(t["q"], t.get("svg", "")) for t in old.get("tasks", []))))
+    if old and old.get("lvl", 0) < 4:  # старые наборы с повторами или по языкам составляем заново
+        asked = [normalize(t["q"]) for t in old.get("tasks", [])]
+        stale = stale or subject in WORD_SUBJECTS or len(set(asked)) < len(asked)
     if row and not step and json.loads(row[0][0]).get("v") != 3:
         stale = True  # старые объяснения, где не все формулы, составляем заново
     if row and not stale:
@@ -295,26 +301,43 @@ async def load_lesson(user_id, owner, grade, subject, topic, step, key):
                    "картинку SVG (не больше 5 фигур, viewBox='0 0 320 140', атрибут xmlns обязателен, для тёмного фона), "
                    "которая иллюстрирует условие и НЕ подсказывает ответ. ") if drawing else ""
         field = ', "svg": "<svg ...></svg>"' if drawing else ""
-        raw = await gemini(
-            f"{who} Составь ровно {count} заданий уровня {step} из 6 ({STEP_NAMES[step - 1]}): {STEP_RULES[step - 1]}. "
-            "Только школьная программа этого класса: без олимпиадных приёмов, параметров и громоздких вычислений, "
-            "числа удобные, ответ получается ровным. "
-            "У каждого задания должен быть короткий проверяемый ответ. Без Markdown и LaTeX. "
-            "Отрицательное число после знака действия бери в скобки, например 5 + (−3). "
-            "К каждому заданию добавь поле hint: какое правило вспомнить и какой сделать первый шаг, без ответа, "
-            "1–2 предложения грамотным русским языком. К каждому заданию добавь подходящий эмодзи. " + picture +
-            'Верни только JSON-массив вида [{"q": "условие", "a": "ответ", "hint": "", "emoji": ""' + field + '}].', as_json=True)
-        try:
-            tasks = [{"q": str(x["q"]), "a": str(x["a"]), "hint": str(x.get("hint") or ""), "emoji": str(x.get("emoji", "")),
-                      "svg": str(x.get("svg", ""))} for x in raw][:count]
-            for t in tasks:  # чертёж без нужных букв только путает
-                if not pictures_ok(t["q"], t["svg"]):
-                    t["svg"] = ""
-        except (TypeError, KeyError, AttributeError) as exc:
-            raise AIError("Нейросеть прислала задания в неверном виде. Нажми ещё раз.") from exc
-        if len(tasks) != count:
+        prefix = key.rsplit("|", 1)[0] + "|"
+        used = []
+        for other, body in query("SELECT lesson, body FROM map_lessons WHERE (user_id<=0 OR user_id=?) AND substr(lesson,1,?)=?",
+                                 (user_id, len(prefix), prefix)):
+            if other != key:
+                used += [t["q"] for t in json.loads(body).get("tasks", [])]
+        avoid = ("Эти задания уже были, не повторяй их и не меняй в них только числа или одно слово: "
+                 + json.dumps(used[-25:], ensure_ascii=False) + " ") if used else ""
+        words = ("Задания только по самому предмету (буквы, слова, правила, перевод, смысл). Никакой арифметики: "
+                 "не считай номера букв и не складывай и не вычитай их. ") if subject in WORD_SUBJECTS else ""
+        found = []
+        for _ in range(2):  # если пришли повторы и заданий не хватило, просим ещё раз
+            raw = await gemini(
+                f"{who} {words}{avoid}Составь ровно {count} разных заданий уровня {step} из 6 ({STEP_NAMES[step - 1]}): {STEP_RULES[step - 1]}. "
+                "Только школьная программа этого класса: без олимпиадных приёмов, параметров и громоздких вычислений, "
+                "числа удобные, ответ получается ровным. "
+                "У каждого задания должен быть короткий проверяемый ответ. Без Markdown и LaTeX. "
+                "Отрицательное число после знака действия бери в скобки, например 5 + (−3). "
+                "К каждому заданию добавь поле hint: какое правило вспомнить и какой сделать первый шаг, без ответа, "
+                "1–2 предложения грамотным русским языком. К каждому заданию добавь подходящий эмодзи. " + picture +
+                'Сначала в поле solve сам реши задание по шагам и проверь себя, и только потом запиши верный ответ в a. '
+                'Верни только JSON-массив вида [{"q": "условие", "solve": "решение", "a": "ответ", "hint": "", "emoji": ""' + field + '}].', as_json=True)
+            try:
+                tasks = [{"q": str(x["q"]), "a": str(x["a"]), "hint": str(x.get("hint") or ""), "emoji": str(x.get("emoji", "")),
+                          "svg": str(x.get("svg", ""))} for x in raw]
+                found = list({normalize(t["q"]): t for t in found + tasks}.values())[:count]  # одинаковые убираем
+                for t in found:  # чертёж без нужных букв только путает
+                    if not pictures_ok(t["q"], t["svg"]):
+                        t["svg"] = ""
+            except (TypeError, KeyError, AttributeError) as exc:
+                raise AIError("Нейросеть прислала задания в неверном виде. Нажми ещё раз.") from exc
+            if len(found) == count:
+                break
+        else:
             raise AIError("Нейросеть прислала не все задания. Нажми ещё раз.")
-        lesson = {"tasks": tasks, "lvl": 3}
+        tasks = found
+        lesson = {"tasks": tasks, "lvl": 4}
     # в общем уроке остаётся первый сохранённый, чтобы ответы сверялись с теми же заданиями
     conflict = "REPLACE" if owner == user_id or stale else "IGNORE"
     query(f"INSERT OR {conflict} INTO map_lessons VALUES (?,?,?)", (owner, key, json.dumps(lesson, ensure_ascii=False)))
@@ -333,7 +356,7 @@ NUMBER = re.compile(r"(?:[a-zа-я]=)?(-?\d+(?:\.\d+)?(?:/\d+)?)([^\d=]*)")
 
 def quick_verdict(task_a, answer):
     """True или False, если числовой ответ можно проверить без нейросети, иначе None."""
-    pair = [NUMBER.fullmatch(normalize(x).replace("−", "-")) for x in (task_a, answer)]
+    pair = [NUMBER.fullmatch(re.sub("[−–—]", "-", normalize(x))) for x in (task_a, answer)]
     if not all(pair):
         return None
     (right, unit), (given, mine) = (p.groups() for p in pair)
@@ -439,14 +462,16 @@ def topic_done(user_id, prefix):
 
 
 async def get_notes(user_id, grade, subject, topic):
-    key = f"notes|{grade}|{subject}|{topic}"
+    key = f"notes2|{grade}|{subject}|{topic}"
     row = query("SELECT body FROM map_lessons WHERE user_id=? AND lesson=?", (user_id, key))
     if row:
         return json.loads(row[0][0])["text"]
     text = await gemini(
-        f"Составь конспект для тетради: {grade} класс, предмет «{subject}», тема «{topic}». "
-        "Разделы: определения, формулы или правила, алгоритм решения, один разобранный пример, частые ошибки. "
-        "По-русски, обычным текстом без Markdown и LaTeX, не длиннее 3000 знаков.")
+        f"Составь интересный конспект: {grade} класс, предмет «{subject}», тема «{topic}». Пиши живо, как увлекательный "
+        "рассказ другу, а не как учебник. Разделы с эмодзи-заголовками: 🎬 зачем это нужно в жизни (маленькая история), "
+        "📌 главное (определения и правила или формулы простыми словами), 🧠 как запомнить (стишок, ассоциация или смешное "
+        "сравнение), 🛠 разобранный пример по шагам, ⚠️ ловушки, 🤯 удивительный, но достоверный факт. Короткие абзацы, "
+        "пустая строка между разделами. По-русски, без Markdown и LaTeX, не длиннее 3000 знаков.", temperature=0.8)
     query("INSERT OR REPLACE INTO map_lessons VALUES (?,?,?)", (user_id, key, json.dumps({"text": text}, ensure_ascii=False)))
     return text
 
@@ -685,7 +710,7 @@ def setup_routes(app: web.Application, bot_token: str, free_task, send_message=N
 
     async def picture(request):
         name = request.match_info["name"]
-        if name not in game.BACKGROUNDS[1:]:
+        if name not in (*game.BACKGROUNDS[1:], "banner"):
             raise web.HTTPNotFound()
         return web.FileResponse(Path(__file__).with_name(f"bg_{name}.jpg"), headers={"Cache-Control": "max-age=604800"})
 

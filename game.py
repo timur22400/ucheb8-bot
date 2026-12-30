@@ -9,7 +9,7 @@ CLAN_PRICE, CLAN_SIZE, PRIZES = 500, 12, (10, 6, 3)
 FOOD_PRICE, FOOD_GRAMS = 2, 100
 # стартовый и наибольший вес в граммах
 PETS = {"cat": (500, 1_500_000), "parrot": (40, 1_000_000), "hamster": (50, 2_000_000)}
-BACKGROUNDS = ["black", "cat", "hamster", "parrot"]
+BACKGROUNDS = ["black", "cat", "hamster", "parrot", "space"]
 # скины котика: price — цена в монетах, level — вместо покупки выдаётся за уровень
 SKINS = {
     "gray": {"name": "Британская короткошёрстная", "price": 50},
@@ -18,7 +18,18 @@ SKINS = {
     "fold": {"name": "Шотландская вислоухая", "level": 25},
 }
 LEVEL_COINS = 5
-MENTORS = ("musk", "hawking", "einstein", "tesla")  # помощники-люди: только хвалят, кормить их не надо
+MENTORS = ("musk", "hawking", "einstein", "tesla")
+# (похвала, поддержка после ошибки) — это слова приложения по мотивам их дел, а не цитаты
+MENTOR_PHRASES = {
+    "musk": (["Отличный старт: прямо на Марс! 🚀", "Есть взлёт! Следующая ступень пошла 🚀", "Точная посадка, ответ верный! 🛰️"],
+             ["Ракеты тоже взлетают не с первого раза. Пробуй ещё! 🚀", "Чиним и запускаем снова 🔧"]),
+    "hawking": (["Ещё одна тайна раскрыта! 🌌", "Ты разгадал это, как загадку чёрной дыры ✨", "Смотри на звёзды: ты к ним всё ближе 🌠"],
+                ["Большие загадки решаются не сразу. Подумай ещё 🌌", "Любопытство важнее скорости. Ещё попытка ✨"]),
+    "einstein": (["Гениально! E = mc², а ты = молодец 🧠", "Относительно всех задач эту ты решил отлично! 💡", "Мысль со скоростью света! ⚡"],
+                 ["Ошибка — это тоже опыт. Посмотри с другой стороны 💡", "Всё относительно, и эта задача тебе по силам 🧠"]),
+    "tesla": (["Есть искра! Заряд знаний растёт ⚡", "Ток пошёл: мозг работает на полную! ⚡", "Яркая мысль, прямо как молния 🌩️"],
+              ["Контакт пока не замкнулся. Проверь ещё раз 🔌", "Изобретения не получаются с первого раза. Ещё разряд! ⚡"]),
+}  # помощники-люди: только хвалят, кормить их не надо
 ENERGY = 30
 ENERGY_GAIN, ENERGY_PERIOD, REFILL_PRICE = 15, 12 * 3600, 12
 TRANSFER_MIN, TRANSFER_MAX = 50, 250
@@ -30,6 +41,7 @@ SURPRISE_CHANCE, SURPRISE_SIZE, SURPRISE_PASS, SURPRISE_SECONDS = 0.08, 4, 3, 12
 HUNGER_STEP, WARNINGS, LAST_HOUR = 12 * 3600, 4, 3600
 TEST_SIZE, TEST_PASS = 5, 4
 WEEKLY_FROM = date(2026, 12, 28)
+THAW_FROM = date(2026, 12, 29)
 _ready = set()
 
 
@@ -109,13 +121,16 @@ def streak(user_id):
     day = today(user_id)
     days = sorted((r[0] for r in m.query("SELECT day FROM days WHERE user_id=?", (user_id,))), reverse=True)
     lit, frozen, count, newer = day.isoformat() in days, False, 0, day
+    dates = [datetime.strptime(x, "%Y-%m-%d").date() for x in days]
     for i, text in enumerate(days):
         cur = datetime.strptime(text, "%Y-%m-%d").date()
         if (newer - cur).days > 2:
             break
         if i == 0:
             frozen = (day - cur).days == 2
-        count, newer = count + 1, cur
+        # день, которым разморозили огонёк, только спасает серию: число растёт со следующего дня
+        thaw = cur >= THAW_FROM and i + 1 < len(dates) and (cur - dates[i + 1]).days == 2
+        count, newer = count + (not thaw), cur
     return count, lit, frozen
 
 
@@ -226,7 +241,8 @@ def info(user_id):
         "SELECT coins, bg, pet, skin, dead, nick, mentor FROM players WHERE user_id=?", (user_id,))[0]
     owned = owned_skins(user_id)
     count, lit, frozen = streak(user_id)
-    return {"mentor": mentor or "", "coins": coins, "bg": bg, "animal": pet, "skin": skin or "", "dead": dead or "",
+    praise, support = MENTOR_PHRASES.get(mentor, ([""], [""]))
+    return {"mentor": mentor or "", "praise": random.choice(praise), "support": random.choice(support), "coins": coins, "bg": bg, "animal": pet, "skin": skin or "", "dead": dead or "",
             "skins": [{"id": k, "owned": k in owned, **v} for k, v in SKINS.items()], "stages": stages(user_id), "nick": nick or "",
             "streak": count, "lit": lit, "frozen": frozen, **energy_state(user_id)}
 
@@ -310,9 +326,9 @@ def friends(user_id):
 
 def find_names(user_id, text):
     key = nick_key(text.strip())
-    if len(key) < 2:
+    if not key:
         return []
-    rows = m.query("SELECT nick FROM players WHERE user_id<>? AND substr(nick_key,1,?)=? ORDER BY nick_key LIMIT 8",
+    rows = m.query("SELECT nick FROM players WHERE user_id<>? AND substr(nick_key,1,?)=? ORDER BY nick_key LIMIT 100",
                    (user_id, len(key), key))
     return [r[0] for r in rows]
 

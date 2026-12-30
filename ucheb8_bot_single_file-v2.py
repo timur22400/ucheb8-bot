@@ -350,7 +350,7 @@ CANVAS_HTML = """<!DOCTYPE html>
         if (j.state && params.has("i")) {
           // пример из карты уроков: питомец хвалит или поправляет
           const kind = j.state.animal || j.state.pet;
-          show((j.correct ? (j.state.mentor ? "Правильно!" : PETS[kind]) + " " + j.comment : "Давай поправим. " + j.comment) + rewards + " · энергии осталось: " + j.state.energy + " 🔋", next);
+          show((j.correct ? (j.state.mentor ? j.state.praise : PETS[kind]) + " " + j.comment : "Давай поправим. " + j.comment + (j.state.mentor ? " " + j.state.support : "")) + rewards + " · энергии осталось: " + j.state.energy + " 🔋", next);
           face(j.state);
         } else {
           show((j.correct ? "🎉 Молодец! " : "Пока не так. ") + j.comment + rewards, next);
