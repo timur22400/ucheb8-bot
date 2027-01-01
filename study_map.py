@@ -477,6 +477,12 @@ async def get_notes(user_id, grade, subject, topic):
 
 
 BACKGROUND = set()
+PHOTOS = {}
+
+
+def custom_meow():
+    """Мяуканье, которое прислал создатель бота: лежит на диске рядом с базой."""
+    return os.path.join(os.path.dirname(os.path.abspath(os.getenv("BOT_DB_PATH", "ucheb8_tutor.db"))), "meow_custom")
 
 
 def setup_routes(app: web.Application, bot_token: str, free_task, send_message=None):
@@ -503,7 +509,7 @@ def setup_routes(app: web.Application, bot_token: str, free_task, send_message=N
         return wrapped
 
     async def state(user_id, body):
-        return {**state_of(user_id), **game.info(user_id), "recent": game.recent(user_id), "labs": LABS, "persistent": PERSISTENT, "catalog": CATALOG, "steps": STEPS, "names": STEP_NAMES, "colors": COLORS}
+        return {**state_of(user_id), **game.info(user_id), "recent": game.recent(user_id), "diag": game.diag_done(user_id), "labs": LABS, "persistent": PERSISTENT, "catalog": CATALOG, "steps": STEPS, "names": STEP_NAMES, "colors": COLORS}
 
     async def prefs(user_id, body):
         color, pet = body["color"], body["pet"]
@@ -653,6 +659,24 @@ def setup_routes(app: web.Application, bot_token: str, free_task, send_message=N
             task_ref.add_done_callback(BACKGROUND.discard)
         return result
 
+    async def check_photo(user_id, body):
+        image = str(body["image"]).split(",")[-1]
+        if not 100 < len(image) < 5_000_000:
+            raise AIError("Фото не подошло, выбери другое")
+        now = time.monotonic()
+        if now - PHOTOS.get(user_id, -10) < 10:
+            raise AIError("Подожди 10 секунд перед следующим фото")
+        PHOTOS[user_id] = now
+        return await extras.check_photo(image)
+
+    async def sound(request):
+        custom = custom_meow()
+        if os.path.exists(custom):
+            return web.FileResponse(custom, headers={"Cache-Control": "no-store"})
+        return web.FileResponse(Path(__file__).with_name("meow.mp3"), headers={"Cache-Control": "no-store"})
+
+    app.router.add_get("/meow", sound)
+
     async def pet(user_id, body):
         return game.pet_action(user_id, body)
 
@@ -705,7 +729,7 @@ def setup_routes(app: web.Application, bot_token: str, free_task, send_message=N
                           ("pet", pet), ("clan", clan), ("background", background),
                           ("transfer", transfer), ("pet_seen", pet_seen),
                           ("nick", nick), ("enter", enter), ("surprise", surprise),
-                          ("refill", refill), ("admin", manage)):
+                          ("refill", refill), ("admin", manage), ("diag", game.diag), ("check_photo", check_photo)):
         app.router.add_post(f"/api/{name}", api(handler))
 
     async def picture(request):

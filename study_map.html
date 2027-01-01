@@ -28,14 +28,19 @@
 body{margin:0;background:#000;color:#fff;font-family:system-ui,sans-serif;text-align:center}
 button,input{font:inherit;color:#fff;border:0;border-radius:12px;background:#222b30;padding:10px 14px}
 button{cursor:pointer}
-header{position:sticky;top:0;background:#000b;padding:8px;z-index:2}
+header{position:sticky;top:0;background:#000f;padding:8px;z-index:2}
 .row{display:flex;gap:6px;justify-content:center;flex-wrap:wrap;margin:6px 0}
 .on{background:var(--c)}
 #xp{height:12px;background:#222b30;border-radius:8px;overflow:hidden;max-width:500px;margin:6px auto}
 #xp i{display:block;height:100%;background:#7ee016}
 #banner{background:var(--c);border-radius:14px;padding:12px;margin:10px auto;max-width:600px;text-align:left;font-weight:700}
 #path{padding:10px 0 90px}
-.node{position:relative;width:96px;height:96px;margin:14px auto;border-radius:50%}
+.road{display:block;margin:-6px auto;width:240px;height:48px;overflow:visible}
+.road line{stroke:#37424a;stroke-width:11;stroke-linecap:round}
+.road line.full{stroke:var(--c)}
+.node{position:relative;z-index:1;width:96px;height:96px;margin:0 auto;border-radius:50%}
+.side{position:absolute;left:100%;top:22px;margin-left:10px;width:52px;height:52px;border-radius:50%;font-size:22px;padding:0}
+.node .side{inset:auto;left:100%;top:22px}
 .node button{position:absolute;inset:11px;border-radius:50%;padding:0;font-size:30px;background:var(--c);box-shadow:0 6px 0 #0008}
 .node button:disabled{background:#37424a;cursor:default}
 .ring{position:absolute;inset:0;border-radius:50%;-webkit-mask:radial-gradient(circle,#0000 58%,#000 59%);mask:radial-gradient(circle,#0000 58%,#000 59%)}
@@ -43,6 +48,17 @@ header{position:sticky;top:0;background:#000b;padding:8px;z-index:2}
 #sheet .list button{display:block;width:100%;max-width:500px;margin:6px auto}
 #text{white-space:pre-wrap;text-align:left;max-width:600px;margin:auto;line-height:1.5}
 .pet{font-size:64px}
+.clanstats{display:flex;gap:8px;max-width:600px;margin:8px auto}
+.clanstats div{flex:1;background:#1b2227;border-radius:14px;padding:10px}
+.clanstats b{display:block;font-size:22px}.clanstats span{font-size:12px;opacity:.75}
+.member{display:flex;gap:10px;align-items:center;max-width:600px;margin:8px auto;padding:10px 12px;background:#1b2227;border-radius:14px;text-align:left;border:2px solid transparent}
+.member.me{border-color:var(--c)}
+.member .place{width:28px;text-align:center;font-size:20px}
+.member .ava{width:42px;height:42px;flex:none;border-radius:50%;display:flex;align-items:center;justify-content:center;font-weight:700;background:linear-gradient(135deg,#6366f1,#d946ef)}
+.member div{flex:1;min-width:0}
+.member small{opacity:.7}
+.member .track{height:8px;margin:5px 0;border-radius:6px;background:#ffffff1f;overflow:hidden}
+.member .track i{display:block;height:100%;background:var(--c)}
 .dot{width:34px;height:34px;border-radius:50%}
 [hidden]{display:none}
 nav{position:fixed;bottom:14px;left:0;right:0;z-index:2;display:flex;gap:8px;justify-content:center}
@@ -86,7 +102,8 @@ button.skin,#energy{cursor:pointer}
 .progress .track{height:18px;border-radius:10px;background:#ffffff1f;border:1px solid #ffffff33;overflow:hidden}
 .progress .track i{display:block;height:100%;border-radius:10px;background:linear-gradient(90deg,#22d3ee,#818cf8,#d946ef);box-shadow:0 0 12px #a855f7;transition:width .6s}
 .progress .num{float:right;font-weight:700}
-.spacebanner{display:block;width:100%;max-width:560px;margin:8px auto;border-radius:18px}
+body.space header{background:#0b0a1ff2}
+body.space #bg{background-position:center;background-size:cover;-webkit-mask:none;mask:none}
 body.space #grades button,body.space .hello button{background:#ffffff17;border:1px solid #ffffff38;box-shadow:0 4px 14px #0006}
 body.space #grades button.on{background:#6366f1aa;border-color:#c7d2fe;box-shadow:0 0 14px #818cf8}
 body.space .hello{background:#1e1b4baa;border:1px solid #ffffff2e}
@@ -222,12 +239,14 @@ function home() {
     pick = {grade:r.grade, subject:r.subject, topic:r.topic};
     sessionStorage.setItem("pick", JSON.stringify(pick)); render();
   })));
-  const art = el("img","","spacebanner"); art.src = "bg/banner"; art.alt = "";
   const go = page => () => { sessionStorage.setItem("back", 1); location.href = page + location.hash; };
   const more = el("div","","hello list");
   more.append(el("h3","Все разделы"), el("button","✏️ Холст","", go("canvas_app.html")), el("button","👥 Общий холст","", go("room.html?mode=pair")),
     el("button","⚔️ Дуэль","", go("room.html?mode=duel")), el("button","🎲 Найти соперника","", go("room.html?mode=duel&find=1")));
-  $("#path").replaceChildren(...(S.bg === "space" ? [art] : []), hello, next, more);
+  const check = el("div","","hello list");
+  check.append(el("h3","Проверка"), el("button","📸 Проверить моё решение по фото","", choosePhoto),
+    el("button","🧭 Что мне подтянуть? (2–3 минуты)","", diagStart));
+  $("#path").replaceChildren(hello, next, check, more);
 }
 function petSrc(kind, stage) {
   const n = stage === undefined ? (S.stages || {})[kind] || 0 : stage;
@@ -280,11 +299,17 @@ function render() {
   const examples = S.steps.reduce((a, n) => a + n, 0);
   const solved = S.steps.reduce((a, n, i) => a + Math.min(n, (S.done[`${grade}|${subject}|${topic}|${i + 1}`] || []).length), 0);
   path.replaceChildren(progress(solved, examples));
-  let open = true;
+  let open = true, last = null;  // last — откуда вести дорожку: сдвиг, частей всего и пройдено
+  const road = x => {
+    if (last) path.append(roadPiece(last.x, x, last.parts, last.done));
+  };
   [0, ...S.steps].forEach((count, step) => {
     const done = (S.done[`${grade}|${subject}|${topic}|${step}`] || []).length;
-    const node = el("div","","node");
-    node.style.transform = `translateX(${[0,-45,-70,-35,20,60,30][step]}px)`;
+    const node = el("div","","node"), x = [0,-45,-70,-35,20,60,30][step];
+    road(x);
+    const started = (S.done[`${grade}|${subject}|${topic}|1`] || []).length;
+    last = step ? {x, parts: count, done: Math.min(done, count)} : {x, parts: 1, done: started ? 1 : 0};
+    node.style.transform = `translateX(${x}px)`;
     if (count) {
       const ring = el("div","","ring"), part = 360 / count;
       ring.style.background = "conic-gradient(" + Array.from({length:count}, (_,i) =>
@@ -298,15 +323,90 @@ function render() {
     node.append(b); path.append(node);
     if (!step) {
       const abc = grade === "2" && subject === "Английский язык";
-      const extra = el("div","","node"), f = el("button", abc ? "📒" : "📐", "", abc ? openAlphabet : openFormulas);
-      f.title = abc ? "Английский алфавит" : "Все формулы с доказательствами"; extra.style.transform = "translateX(40px)"; extra.append(f); path.append(extra);
+      const f = el("button", abc ? "📒" : "📐", "side", abc ? openAlphabet : openFormulas);
+      f.title = abc ? "Английский алфавит" : "Все формулы с доказательствами"; node.append(f);
     }
     if (step) open = open && done >= count;
   });
   [["📝", "Тест по теме", openTest], ["📒", "Конспект темы", openNotes]].forEach(([icon, title, click]) => {
     const node = el("div","","node"), b = el("button", icon, "", click);
+    road(0); last = {x: 0, parts: 1, done: open ? 1 : 0};
     b.disabled = !open; b.title = title; node.append(b); path.append(node);
   });
+}
+// дорожка делится на столько частей, сколько примеров на ступени; пройденные части закрашены
+function roadPiece(from, to, parts, done) {
+  const ns = "http://www.w3.org/2000/svg", svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("class", "road"); svg.setAttribute("viewBox", "0 0 240 48");
+  const at = k => [120 + from + (to - from) * k, 48 * k];
+  for (let i = 0; i < parts; i++) {
+    const gap = parts > 1 ? .09 : 0, line = document.createElementNS(ns, "line");
+    const [x1, y1] = at(i / parts + gap / 2), [x2, y2] = at((i + 1) / parts - gap / 2);
+    Object.entries({x1, y1, x2, y2}).forEach(([k, v]) => line.setAttribute(k, v));
+    if (i < done) line.setAttribute("class", "full");
+    if (parts > 1) line.style.strokeLinecap = "butt";
+    svg.append(line);
+  }
+  return svg;
+}
+// фото решения: уменьшаем в телефоне и отправляем на проверку
+function choosePhoto() {
+  const input = el("input");
+  input.type = "file"; input.accept = "image/*"; input.style.width = "100%";
+  const out = el("p"); out.id = "text";
+  input.onchange = async () => {
+    const file = input.files[0];
+    if (!file) return;
+    out.textContent = "Проверяю решение…"; input.disabled = true;
+    try {
+      const url = URL.createObjectURL(file), img = new Image();
+      await new Promise((ok, bad) => { img.onload = ok; img.onerror = () => bad(new Error("Не получилось открыть фото")); img.src = url; });
+      const k = Math.min(1, 1600 / Math.max(img.width, img.height)), c = document.createElement("canvas");
+      c.width = img.width * k; c.height = img.height * k; c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(url);
+      const r = await api("check_photo", {image: c.toDataURL("image/jpeg", .85)});
+      out.textContent = r.kind === "task" ? "На фото только задание. Напиши решение и сфотографируй ещё раз, или пришли фото в чат с ботом: там помогу решить по шагам." : r.text;
+      if (r.correct) confetti(50);
+    } catch (e) { out.textContent = e.message; }
+    input.disabled = false; input.value = "";
+  };
+  sheet("📸 Проверить решение", el("p","Сфотографируй своё решение так, чтобы было хорошо видно."), input, out);
+}
+// быстрая проверка: что получается, а что подтянуть (без оценки)
+function diagStart() {
+  const skip = el("button","Пропустить","", () => { $("#sheet").hidden = true; S.diag = true; api("diag", {action:"skip"}).catch(() => {}); });
+  sheet("🧭 Что подтянуть?", el("p","6 коротких вопросов на 2–3 минуты. Оценки не будет. Выбери класс:"),
+    list(Object.keys(S.catalog).map(g => g + " класс"), name => {
+      const g = parseInt(name) + "";
+      sheet(g + " класс: какой предмет?", list(Object.keys(S.catalog[g]), subject => diagRun(g, subject)));
+      addBack("⬅️ Назад", diagStart);
+    }), skip);
+}
+async function diagRun(grade, subject) {
+  sheet("Секунду…", el("p","Составляю вопросы"));
+  try {
+    const {tasks} = await api("diag", {action:"start", grade, subject});
+    const answers = [];
+    const show = n => {
+      if (n === tasks.length) return diagResult(answers);
+      const input = el("input"); input.placeholder = "Ответ"; input.style.width = "100%";
+      const next = value => { answers.push(value); show(n + 1); };
+      sheet(`Вопрос ${n + 1} из ${tasks.length}`, el("p", tasks[n]), input,
+        el("button","Ответить","on", () => input.value.trim() && next(input.value)), " ", el("button","Пропустить","", () => next("")));
+    };
+    show(0);
+  } catch (e) { sheet("Не получилось", el("p", e.message), el("button","Ещё раз","on", () => diagRun(grade, subject))); }
+}
+async function diagResult(answers) {
+  sheet("Секунду…", el("p","Смотрю ответы"));
+  try {
+    const r = await api("diag", {action:"check", answers});
+    S.diag = true;
+    const lines = (title, items) => items.length ? [el("h4", title), ...items.map(t => el("p", t))] : [];
+    const go = topic => { pick = {grade:r.grade, subject:r.subject, topic}; sessionStorage.setItem("pick", JSON.stringify(pick)); $("#sheet").hidden = true; render(); };
+    sheet("Вот что получилось", ...lines("✅ Вот что получается", r.good), ...lines("💪 А вот что стоит подтянуть", r.weak),
+      ...(r.weak.length ? [el("button", `▶️ Начать с темы «${r.weak[0]}»`, "on", () => go(r.weak[0]))] : [el("p","Всё получилось, так держать! 🎉")]));
+  } catch (e) { sheet("Не получилось", el("p", e.message), el("button","Ещё раз","on", () => diagResult(answers))); }
 }
 async function openTest() {
   const where = {...pick};
@@ -342,11 +442,25 @@ async function openClan(action) {
         el("button","Создать","on", () => name.value.trim() ? openClan({create: name.value}) : msg.textContent = "Придумай название"), msg,
         el("p","Вступить в клан друга можно бесплатно по его ссылке."));
     }
-    const rows = c.members.map((x, n) => el("p", `${n+1}. ${x.name}${x.me ? " (ты)" : ""} · за неделю +${x.week} · всего ${x.xp} опыта`));
-    const parts = [el("p", `${c.members.length} из ${c.size}. Каждый понедельник за 1–3 место по опыту за прошлую неделю: ${c.prizes.join(", ")} монет.`), ...rows];
+    const top = Math.max(1, ...c.members.map(x => x.week));
+    const stat = (value, label) => { const d = el("div"); d.append(el("b", value), el("span", label)); return d; };
+    const head = el("div","","clanstats");
+    head.append(stat(`${c.members.length}/${c.size}`, "участников"), stat("+" + c.members.reduce((a, x) => a + x.week, 0), "опыта за неделю"),
+      stat(String(c.days_left), "дн. до наград"));
+    const prizes = el("div","","clanstats");
+    prizes.append(...c.prizes.map((p, n) => stat(["🥇","🥈","🥉"][n], p + " 🪙")));
+    const rows = c.members.map((x, n) => {
+      const row = el("div","", "member" + (x.me ? " me" : "")), body = el("div"), bar = el("div","","track"), fill = el("i");
+      fill.style.width = 100 * x.week / top + "%"; bar.append(fill);
+      body.append(el("b", x.name + (x.me ? " (ты)" : "")), bar, el("small", `за неделю +${x.week} · всего ${x.xp} опыта`));
+      row.append(el("span", ["🥇","🥈","🥉"][n] || String(n + 1), "place"), el("span", [...x.name][0].toUpperCase(), "ava"), body);
+      return row;
+    });
+    const parts = [head, el("p","Каждый понедельник первые три по опыту за неделю получают монеты:"), prizes, ...rows];
     if (c.link) {
       const link = el("input"); link.value = c.link; link.readOnly = true; link.style.width = "100%";
-      parts.push(el("p","Ссылка для друзей (видишь только ты):"), link, el("button","Скопировать","on", () => { link.select(); try { navigator.clipboard.writeText(c.link); } catch (e) { document.execCommand("copy"); } }));
+      const copy = el("button","📋 Скопировать ссылку","on", () => { link.select(); try { navigator.clipboard.writeText(c.link); } catch (e) { document.execCommand("copy"); } copy.textContent = "✅ Скопировано"; });
+      parts.push(el("p","Позови друзей (ссылку видишь только ты):"), link, copy, " ");
     }
     const leave = el("button", c.owner ? "Распустить клан" : "Выйти из клана", "", () => {
       if (leave.dataset.sure) return openClan({leave: true});
@@ -359,24 +473,17 @@ let audio = null;
 function unlockSound() {  // звук разрешён только сразу после нажатия
   try { audio = audio || new (window.AudioContext || window.webkitAudioContext)(); audio.resume(); } catch (e) {}
 }
-// «мяу» синтезируется на месте: чем тяжелее кот, тем ниже голос
-// «мя-у»: высокий голос и два резонанса «рта», которые плавно меняются от «и» через «а» к «у»
-function meow(kg) {
+// мяуканье — звуковой файл (свой или присланный создателем); толстый кот чуть ниже голосом
+let meowSound = null;
+async function meow(kg) {
   if (!audio) return;
-  const t = audio.currentTime + .02, deep = Math.max(.82, 1 / (1 + kg / 400));  // толстый кот лишь чуть ниже
-  const ramp = (param, points) => { param.setValueAtTime(points[0][1], t + points[0][0]); points.slice(1).forEach(([at, v]) => param.linearRampToValueAtTime(v, t + at)); };
-  const voice = audio.createOscillator(), wobble = audio.createOscillator(), depth = audio.createGain(), out = audio.createGain();
-  voice.type = "sawtooth";
-  ramp(voice.frequency, [[0, 520 * deep], [.14, 760 * deep], [.38, 700 * deep], [.7, 430 * deep]]);
-  wobble.frequency.value = 6; depth.gain.value = 12; wobble.connect(depth).connect(voice.frequency);
-  [[[[0, 450], [.14, 750], [.32, 1150], [.7, 600]], 1], [[[0, 1800], [.14, 2900], [.32, 2000], [.7, 1100]], .7]].forEach(([points, level]) => {
-    const mouth = audio.createBiquadFilter(), part = audio.createGain();
-    mouth.type = "bandpass"; mouth.Q.value = 6; ramp(mouth.frequency, points); part.gain.value = level;
-    voice.connect(mouth).connect(part).connect(out);
-  });
-  ramp(out.gain, [[0, 0], [.06, .5], [.16, 1.6], [.45, 1.3], [.72, 0]]);
-  out.connect(audio.destination);
-  voice.start(t); wobble.start(t); voice.stop(t + .75); wobble.stop(t + .75);
+  try {
+    meowSound = meowSound || fetch("meow").then(r => r.arrayBuffer()).then(b => new Promise((ok, bad) => audio.decodeAudioData(b, ok, bad)));
+    const source = audio.createBufferSource();
+    source.buffer = await meowSound;
+    source.playbackRate.value = Math.max(.9, 1 / (1 + kg / 800));
+    source.connect(audio.destination); source.start();
+  } catch (e) { meowSound = null; }
 }
 function askName(then) {
   const input = el("input"), msg = el("p");
@@ -486,7 +593,7 @@ async function openPet(action) {
     face.classList.add("petbox");
     if (before && before.getAttribute("src") === photo.getAttribute("src")) photo.replaceWith(before);
     sheet("🐾 Питомец", face, el("h2", kg(p.grams)), el("p", `Можно откормить до ${kg(p.max)} · на рост потрачено: ${p.spent} 🪙`), hungerClock(p.fed_ago),
-      el("p", "После 12 часов без еды худеет на 500 г за каждые следующие 6 часов. Ночью, с 23:00 до 12:00, счётчик стоит: эти часы не считаются. После 4-го предупреждения остаётся 1 час."),
+      el("p", "Каждые 12 часов без еды: предупреждение и −500 г. На 4-м предупреждении есть 1 час, на каждом следующем — 15 минут, иначе весь набранный вес сгорает. Ночью, с 23:00 до 12:00, счётчик стоит."),
       el("button", `🍖 Корм: +${p.portion} г за ${p.price} монеты`, "on", () => feed()), ...(p.animal === "cat" ? [el("p","Скин:"), skins] : []), el("p","Сменить питомца:"), choose);
     $("#sheet").scrollTop = top;
     if (action && action.feed && p.animal === "cat") meow(p.grams / 1000);
@@ -727,7 +834,14 @@ function start() {
   const back = JSON.parse(sessionStorage.getItem("reopen") || "null");
   sessionStorage.removeItem("reopen");
   if (back && pick) return void openStep(back.step, back.i);
-  if (!returning) checkSurprise();
+  const fix = new URLSearchParams(location.search).get("fix");
+  if (fix && !sessionStorage.getItem("fixed" + fix)) {
+    sessionStorage.setItem("fixed" + fix, 1);
+    return void practice(+fix, 2);
+  }
+  if (returning) return;
+  if (!S.diag) return diagStart();
+  checkSurprise();
 }
 api("state").then(s => { S = s; if (pick && !(S.catalog[pick.grade] || {})[pick.subject]) pick = null; render(); if (!S.nick) askName(start); else start(); })
   .catch(e => $("#path").textContent = e.message);

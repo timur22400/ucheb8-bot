@@ -36,7 +36,7 @@ def handle(user_id, body):
     action = body.get("action", "list")
     if action == "list":
         wanted = game.nick_key(str(body.get("q", "")).strip())
-        rows = m.query("SELECT user_id, IFNULL(nick, name), coins FROM players ORDER BY rowid DESC")
+        rows = m.query("SELECT user_id, IFNULL(nick, name), coins FROM players WHERE IFNULL(gone,0)=0 ORDER BY rowid DESC")
         players = [{"id": u, "name": n, "coins": c, "me": u == user_id} for u, n, c in rows
                    if not wanted or wanted in game.nick_key(n or "") or wanted == str(u)]
         return {"players": players[:50], "total": len(rows), "me": user_id}

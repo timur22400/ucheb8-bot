@@ -10,9 +10,10 @@ from zoneinfo import ZoneInfo
 
 from aiohttp import web
 from aiogram import Bot, Dispatcher, F
+from aiogram.exceptions import TelegramForbiddenError
 from aiogram.filters import Command, CommandStart
 from aiogram.types import (
-    BotCommand, CallbackQuery, ErrorEvent, InlineKeyboardButton, InlineKeyboardMarkup,
+    BotCommand, CallbackQuery, ChatMemberUpdated, ErrorEvent, InlineKeyboardButton, InlineKeyboardMarkup,
     KeyboardButton, MenuButtonWebApp, Message, ReplyKeyboardMarkup, WebAppInfo,
 )
 
@@ -25,7 +26,7 @@ _CUSTOM = os.getenv("CANVAS_WEBAPP_URL", "")
 BASE_URL = _CUSTOM.rsplit("/", 1)[0] if _CUSTOM and "example.com" not in _CUSTOM else f"https://{_DOMAIN}"
 DB_PATH = os.getenv("BOT_DB_PATH") or os.path.join(os.getenv("RAILWAY_VOLUME_MOUNT_PATH", ""), "ucheb8_tutor.db")
 os.environ["BOT_DB_PATH"] = DB_PATH
-VERSION = "v=8"
+VERSION = "v=9"
 
 import study_map  # noqa: E402  (после BOT_DB_PATH)
 import extras  # noqa: E402
@@ -599,6 +600,7 @@ async def on_error(event: ErrorEvent) -> bool:
 async def cmd_start(message: Message) -> None:
     u = message.from_user
     ensure_user(u)
+    game.set_gone(u.id, False)
     tutor_sessions.pop(u.id, None)
     waiting_report.discard(u.id)
     waiting_idea.discard(u.id)
@@ -721,6 +723,45 @@ async def cb_time(call: CallbackQuery) -> None:
     await set_time(call.message, call.from_user.id, call.data.split(":", 1)[1])
 
 
+@dp.my_chat_member(F.chat.type == "private")
+async def left_or_back(event: ChatMemberUpdated) -> None:
+    """Кто заблокировал или удалил бота, не показывается в панели и рейтингах."""
+    game.set_gone(event.chat.id, event.new_chat_member.status == "kicked")
+
+
+@dp.message(F.voice | F.audio)
+async def set_meow(message: Message) -> None:
+    """Создатель присылает голосовое или аудио, и кот мяукает этим звуком."""
+    if not game.is_admin(message.from_user.id):
+        return
+    sound = message.voice or message.audio
+    if (sound.duration or 0) > 5 or (sound.file_size or 0) > 1_000_000:
+        await message.answer("Нужен короткий звук: до 5 секунд.")
+        return
+    await message.bot.download(sound, destination=study_map.custom_meow())
+    await message.answer("Готово: теперь кот мяукает этим звуком 🐱 Открой питомца и покорми его.")
+
+
+async def check_gone(bot) -> None:
+    """Раз в 6 часов проверяет, кто заблокировал бота или удалил аккаунт."""
+    while True:
+        try:
+            for (user_id,) in db("SELECT user_id FROM players"):
+                try:
+                    await bot.send_chat_action(user_id, "typing")
+                    game.set_gone(user_id, False)
+                except TelegramForbiddenError as exc:
+                    # тех, кто просто ещё не писал боту, не трогаем
+                    if "blocked" in str(exc) or "deactivated" in str(exc):
+                        game.set_gone(user_id, True)
+                except Exception:
+                    pass
+                await asyncio.sleep(0.2)
+        except Exception:
+            traceback.print_exc()
+        await asyncio.sleep(6 * 3600)
+
+
 @dp.message(F.photo)
 async def handle_photo(message: Message) -> None:
     if await too_fast(message, message.from_user.id):
@@ -729,7 +770,15 @@ async def handle_photo(message: Message) -> None:
     image = base64.b64encode(buffer.read()).decode()
     tutor_sessions.pop(message.from_user.id, None)
     waiting_report.discard(message.from_user.id)
-    await message.answer("Смотрю задание…")
+    await message.answer("Смотрю фото…")
+    try:
+        result = await extras.check_photo(image, message.caption or "")
+    except study_map.AIError as exc:
+        await message.answer(str(exc))
+        return
+    if result["kind"] != "task":
+        await message.answer(result["text"])
+        return
     await tutor_step(message, message.from_user.id, [
         {"text": message.caption or "Помоги мне решить это задание."},
         {"inlineData": {"mimeType": "image/jpeg", "data": image}},
@@ -800,6 +849,12 @@ async def reminder_loop(bot: Bot) -> None:
                     remember_apps(await bot.send_message(user_id, text, reply_markup=apps_keyboard(user_id)))
                 except Exception as exc:
                     print(f"Про питомца не отправлено: {type(exc).__name__}", flush=True)
+            for user_id, mistake_id, text in extras.due_reminders():
+                try:
+                    await bot.send_message(user_id, text, reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                        [web_button("✅ Да, исправить", f"study_app.html?fix={mistake_id}&{VERSION}")]]))
+                except Exception as exc:
+                    print(f"Про ошибку не отправлено: {type(exc).__name__}", flush=True)
             today, clock = now.strftime("%Y-%m-%d"), now.strftime("%H:%M")
             for (user_id,) in db("SELECT user_id FROM users WHERE reminders_enabled=1 AND remind_time=? "
                                  "AND IFNULL(reminded_on,'')<>?", (clock, today)):
@@ -833,11 +888,13 @@ async def main() -> None:
         text="Учёба", web_app=WebAppInfo(url=f"{BASE_URL}/study_app.html?{VERSION}")))
     reminder_task = asyncio.create_task(reminder_loop(bot))
     refresh_task = asyncio.create_task(refresh_keyboards(bot))
+    gone_task = asyncio.create_task(check_gone(bot))
     try:
         await dp.start_polling(bot)
     finally:
         reminder_task.cancel()
         refresh_task.cancel()
+        gone_task.cancel()
         await bot.session.close()
         await runner.cleanup()
 

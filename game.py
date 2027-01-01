@@ -34,11 +34,11 @@ ENERGY = 30
 ENERGY_GAIN, ENERGY_PERIOD, REFILL_PRICE = 15, 12 * 3600, 12
 TRANSFER_MIN, TRANSFER_MAX = 50, 250
 FAT_STEP, FAT_STAGES = 25_000, 4  # каждые 25 кг набранного веса кот становится толще
-SLIM_AFTER, SLIM_EVERY, SLIM_GRAMS = 12 * 3600, 6 * 3600, 500  # после 12 часов: −500 г за каждые 6 часов
-AWAKE_FROM, AWAKE_TO = 12, 23  # ночью (с 23:00 до 12:00) предупреждения и смерть не считаются
+AWAKE_FROM, AWAKE_TO = 12, 23  # ночью (с 23:00 до 12:00) голод не считается
 SURPRISE_CHANCE, SURPRISE_SIZE, SURPRISE_PASS, SURPRISE_SECONDS = 0.08, 4, 3, 120
-# предупреждение каждые 12 часов без еды; через час после четвёртого питомец умирает
-HUNGER_STEP, WARNINGS, LAST_HOUR = 12 * 3600, 4, 3600
+# каждые 12 часов без еды: предупреждение и −500 г. На 4-м есть час, на каждом следующем — 15 минут,
+# иначе весь набранный вес сгорает. Счёт предупреждений общий: кормление его не обнуляет.
+HUNGER_STEP, WARNINGS, LAST_HOUR, SHORT_DEADLINE, SLIM_GRAMS = 12 * 3600, 4, 3600, 15 * 60, 500
 TEST_SIZE, TEST_PASS = 5, 4
 WEEKLY_FROM = date(2026, 12, 28)
 THAW_FROM = date(2026, 12, 29)
@@ -69,11 +69,13 @@ def init():
                          ("skins", "TEXT DEFAULT ''"), ("level_paid", "INTEGER"),
                          ("mentor", "TEXT DEFAULT ''"), ("elo", "INTEGER DEFAULT 0"),
                          ("energy_at", "REAL"), ("warned_at", "REAL"), ("infinite", "INTEGER DEFAULT 0"),
-                         ("free", "INTEGER DEFAULT 0"), ("admin", "INTEGER DEFAULT 0"), ("bonus_xp", "INTEGER DEFAULT 0")):
+                         ("free", "INTEGER DEFAULT 0"), ("wiped", "INTEGER DEFAULT 0"), ("gone", "INTEGER DEFAULT 0"), ("diag", "INTEGER DEFAULT 0"), ("admin", "INTEGER DEFAULT 0"), ("bonus_xp", "INTEGER DEFAULT 0")):
         if column not in have:
             m.query(f"ALTER TABLE players ADD COLUMN {column} {kind}")
             if column == "skin_owned":  # кто уже носит скин, у того он остаётся бесплатно
                 m.query("UPDATE players SET skin_owned=1 WHERE skin='gray'")
+            if column == "wiped":  # новые правила голода: счёт начинается с нуля
+                m.query("UPDATE players SET warned=0, warned_at=NULL, lost=0")
             if column == "skins":  # купленный раньше скин остаётся у хозяина
                 m.query("UPDATE players SET skins='gray' WHERE skin_owned=1 OR skin='gray'")
     m.query("CREATE UNIQUE INDEX IF NOT EXISTS players_nick ON players(nick_key)")
@@ -105,6 +107,7 @@ def set_tz(user_id, minutes, name=""):
     player(user_id, name)
     if minutes is not None and -840 <= int(minutes) <= 840:
         m.query("UPDATE players SET tz=? WHERE user_id=?", (int(minutes), user_id))
+    m.query("UPDATE players SET gone=0 WHERE user_id=? AND gone=1", (user_id,))
 
 
 def today(user_id):
@@ -255,6 +258,11 @@ def energy_state(user_id):
             "infinite": flag(user_id, "infinite"), "admin": is_admin(user_id)}
 
 
+def set_gone(user_id, gone):
+    init()
+    m.query("UPDATE players SET gone=? WHERE user_id=?", (int(gone), user_id))
+
+
 # ---------- имена и перевод монет ----------
 def nick_key(name):
     return name.casefold().replace("ё", "е")
@@ -317,7 +325,7 @@ def meet(a, b):
 def friends(user_id):
     player(user_id)
     rows = m.query(
-        "SELECT nick FROM players WHERE user_id<>? AND IFNULL(nick,'')<>'' AND ("
+        "SELECT nick FROM players WHERE user_id<>? AND IFNULL(nick,'')<>'' AND IFNULL(gone,0)=0 AND ("
         "user_id IN (SELECT other FROM contacts WHERE user_id=?) OR "
         "clan=(SELECT clan FROM players WHERE user_id=? AND IFNULL(clan,'')<>'')) ORDER BY nick_key LIMIT 30",
         (user_id, user_id, user_id))
@@ -328,7 +336,7 @@ def find_names(user_id, text):
     key = nick_key(text.strip())
     if not key:
         return []
-    rows = m.query("SELECT nick FROM players WHERE user_id<>? AND substr(nick_key,1,?)=? ORDER BY nick_key LIMIT 100",
+    rows = m.query("SELECT nick FROM players WHERE user_id<>? AND IFNULL(gone,0)=0 AND substr(nick_key,1,?)=? ORDER BY nick_key LIMIT 100",
                    (user_id, len(key), key))
     return [r[0] for r in rows]
 
@@ -345,14 +353,13 @@ def win_duel(user_id):
 def rating(user_id):
     player(user_id)
     mine = m.query("SELECT elo FROM players WHERE user_id=?", (user_id,))[0][0] or 0
-    rows = m.query("SELECT nick, elo, user_id FROM players WHERE elo>0 ORDER BY elo DESC, nick_key LIMIT 100")
-    place = m.query("SELECT COUNT(*) FROM players WHERE elo>?", (mine,))[0][0] + 1 if mine else 0
+    rows = m.query("SELECT nick, elo, user_id FROM players WHERE elo>0 AND IFNULL(gone,0)=0 ORDER BY elo DESC, nick_key LIMIT 100")
+    place = m.query("SELECT COUNT(*) FROM players WHERE elo>? AND IFNULL(gone,0)=0", (mine,))[0][0] + 1 if mine else 0
     return {"top": [{"nick": n or "Ученик", "elo": e, "me": u == user_id} for n, e, u in rows], "elo": mine, "place": place}
 
 
 # ---------- голод питомца ----------
 PET_NAMES = {"cat": "Котик", "parrot": "Попугай", "hamster": "Хомяк"}
-DEATH_TEXT = "Вы не уследили за питомцем, он скончался от голода 😭"
 
 
 def awake_hour(user_id, now):
@@ -376,27 +383,22 @@ def awake_seconds(user_id, start, end):
 
 
 def starve(user_id, now=None):
-    """Голодный питомец худеет, а через час после последнего предупреждения умирает."""
+    """Не покормил в срок после 4-го и следующих предупреждений — набранный вес сгорает."""
     now = now or time.time()
-    pet, fed, lost, warned, warned_at = m.query(
-        "SELECT pet, fed_at, lost, warned, warned_at FROM players WHERE user_id=?", (user_id,))[0]
+    pet, fed, warned, warned_at = m.query(
+        "SELECT pet, fed_at, warned, warned_at FROM players WHERE user_id=?", (user_id,))[0]
     if not pet:
         return False
     if fed is None:  # у тех, кто завёл питомца раньше, отсчёт начинается сейчас
-        m.query("UPDATE players SET fed_at=?, warned=0, warned_at=NULL WHERE user_id=?", (now, user_id))
+        m.query("UPDATE players SET fed_at=?, lost=0 WHERE user_id=?", (now, user_id))
         return False
-    # ночью питомец не худеет; вес не опускается ниже стартового
-    over = max(0, int((awake_seconds(user_id, fed, now) - SLIM_AFTER) // SLIM_EVERY))
-    if over > (lost or 0):
-        m.query("UPDATE pet_food SET grams=MAX(?, grams-?) WHERE user_id=? AND pet=?",
-                (PETS[pet][0], SLIM_GRAMS * (over - (lost or 0)), user_id, pet))
-        m.query("UPDATE players SET lost=? WHERE user_id=?", (over, user_id))
-    if (warned or 0) < WARNINGS or not warned_at or awake_seconds(user_id, warned_at, now) < LAST_HOUR or awake_hour(user_id, now) is None:
+    warned = warned or 0
+    limit = LAST_HOUR if warned == WARNINGS else SHORT_DEADLINE
+    if warned < WARNINGS or not warned_at or fed > warned_at or awake_seconds(user_id, warned_at, now) < limit:
         return False
-    if not change("UPDATE players SET pet='', dead=?, fed_at=NULL, warned=0, warned_at=NULL WHERE user_id=? AND pet=?",
-                  (pet, user_id, pet)):
+    if not change("UPDATE players SET warned=0, wiped=1 WHERE user_id=? AND warned=?", (user_id, warned)):
         return False
-    m.query("DELETE FROM pet_food WHERE user_id=? AND pet=?", (user_id, pet))
+    m.query("UPDATE pet_food SET grams=? WHERE user_id=? AND pet=?", (PETS[pet][0], user_id, pet))
     return True
 
 
@@ -405,28 +407,27 @@ def hunger(now=None):
     init()
     now = now or time.time()
     out = []
-    for (user_id,) in m.query("SELECT user_id FROM players WHERE pet<>''"):
-        if starve(user_id, now):
-            out.append((user_id, DEATH_TEXT))
+    for (user_id,) in m.query("SELECT user_id FROM players WHERE pet<>'' AND IFNULL(gone,0)=0"):
+        starve(user_id, now)
+        pet, fed, warned, warned_at, lost, wiped = m.query(
+            "SELECT pet, fed_at, warned, warned_at, lost, wiped FROM players WHERE user_id=?", (user_id,))[0]
+        if wiped:
+            m.query("UPDATE players SET wiped=0 WHERE user_id=?", (user_id,))
+            out.append((user_id, f"😿 {PET_NAMES[pet]}: тебя не дождались, весь набранный вес сгорел. Покорми и набирай снова!"))
             continue
-        pet, fed, warned, warned_at = m.query(
-            "SELECT pet, fed_at, warned, warned_at FROM players WHERE user_id=?", (user_id,))[0]
-        warned, hour = warned or 0, awake_hour(user_id, now)
-        if warned and not warned_at:
-            m.query("UPDATE players SET warned_at=? WHERE user_id=?", (now, user_id))
-            continue
+        warned = warned or 0
         hungry = awake_seconds(user_id, fed, now)
-        if hour is None or warned >= WARNINGS or hungry < HUNGER_STEP or (
-                warned and awake_seconds(user_id, warned_at, now) < HUNGER_STEP):
-            continue
-        # после последнего предупреждения должен остаться целый час не во сне
-        if warned == WARNINGS - 1 and hour >= AWAKE_TO - 1:
+        # lost — сколько предупреждений было после последнего кормления
+        if awake_hour(user_id, now) is None or hungry < HUNGER_STEP or (
+                lost and warned_at and awake_seconds(user_id, warned_at, now) < HUNGER_STEP):
             continue
         level = warned + 1
-        m.query("UPDATE players SET warned=?, warned_at=? WHERE user_id=?", (level, now, user_id))
-        tail = ("Остался 1 час: покорми сейчас, или он умрёт!" if level == WARNINGS
-                else f"Его не кормили {int(hungry // 3600)} часов.")
-        out.append((user_id, f"🍖 {PET_NAMES[pet]} голоден! Предупреждение {level} из {WARNINGS}. {tail}"))
+        m.query("UPDATE players SET warned=?, warned_at=?, lost=IFNULL(lost,0)+1 WHERE user_id=?", (level, now, user_id))
+        m.query("UPDATE pet_food SET grams=MAX(?, grams-?) WHERE user_id=? AND pet=?", (PETS[pet][0], SLIM_GRAMS, user_id, pet))
+        tail = ("" if level < WARNINGS else
+                " Покорми за 1 час, иначе весь набранный вес сгорит!" if level == WARNINGS else
+                " Покорми за 15 минут, иначе весь набранный вес сгорит!")
+        out.append((user_id, f"🍖 Ты не покормил питомца ({PET_NAMES[pet]}). Предупреждение {level}, вес −{SLIM_GRAMS} г.{tail}"))
     return out
 
 
@@ -483,13 +484,13 @@ def pet_action(user_id, body):
         # смена питомца не сбрасывает время кормления
         m.query("UPDATE players SET lost=CASE WHEN pet='' THEN 0 ELSE lost END WHERE user_id=?", (user_id,))
         m.query("UPDATE players SET fed_at=CASE WHEN pet='' THEN ? ELSE fed_at END, "
-                "warned=CASE WHEN pet='' THEN 0 ELSE warned END, pet=? WHERE user_id=?", (time.time(), pet, user_id))
+                "warned_at=CASE WHEN pet='' THEN NULL ELSE warned_at END, pet=? WHERE user_id=?", (time.time(), pet, user_id))
     elif body.get("feed"):
         state = pet_state(user_id)
         if not state["animal"]:
             raise m.AIError("Сначала выбери питомца")
         paid = spend(user_id, FOOD_PRICE)
-        m.query("UPDATE players SET fed_at=?, warned=0, warned_at=NULL, lost=0 WHERE user_id=?", (time.time(), user_id))
+        m.query("UPDATE players SET fed_at=?, warned_at=NULL, lost=0 WHERE user_id=?", (time.time(), user_id))
         m.query("INSERT OR IGNORE INTO pet_food (user_id, pet, grams) VALUES (?,?,?)", (user_id, state["animal"], state["grams"]))
         m.query("UPDATE pet_food SET spent=IFNULL(spent,0)+? WHERE user_id=? AND pet=?", (paid, user_id, state["animal"]))
         m.query("UPDATE pet_food SET grams=MIN(grams+?, ?) WHERE user_id=? AND pet=?",
@@ -545,7 +546,7 @@ def clan_state(user_id):
     members.sort(key=lambda x: (-x["week"], -x["xp"]))
     link = f"https://t.me/{os.getenv('BOT_USERNAME', '')}?start=clan_{code}" if owner == user_id else ""
     return {**info(user_id), "clan": name, "members": members, "link": link, "owner": owner == user_id,
-            "size": CLAN_SIZE, "prizes": PRIZES}
+            "size": CLAN_SIZE, "prizes": PRIZES, "days_left": 7 - datetime.now(NSK).weekday()}
 
 
 def join_clan(user_id, code):
@@ -697,3 +698,50 @@ async def surprise(user_id, body):
     results = await check_all(tasks, [] if late else list(body["answers"]))
     return {"results": results, "score": sum(results), "total": len(tasks), "passed": sum(results) >= SURPRISE_PASS,
             "late": late, "grade": grade, "subject": subject, "topic": topic}
+
+
+# ---------- стартовая проверка: что получается и что подтянуть ----------
+DIAG_SIZE = 6
+
+
+def diag_done(user_id):
+    player(user_id)
+    return flag(user_id, "diag")
+
+
+async def diag(user_id, body):
+    player(user_id)
+    action = body.get("action")
+    if action == "skip":
+        m.query("UPDATE players SET diag=1 WHERE user_id=?", (user_id,))
+        return {}
+    if action == "start":
+        grade, subject = str(body["grade"]), str(body["subject"])
+        topics = m.CATALOG[grade][subject]
+        picked = [topics[i * len(topics) // DIAG_SIZE] for i in range(DIAG_SIZE)] if len(topics) >= DIAG_SIZE else (topics * DIAG_SIZE)[:DIAG_SIZE]
+        raw = await m.gemini(
+            f"Ученик {grade} класса, предмет «{subject}». Составь быструю проверку на 2–3 минуты: ровно {DIAG_SIZE} несложных вопросов, "
+            f"по одному на каждую тему по порядку: {json.dumps(picked, ensure_ascii=False)}. Ответ — число или одно-два слова. "
+            'Без Markdown и LaTeX. Верни только JSON-массив [{"q": "вопрос", "a": "ответ"}].', as_json=True)
+        try:
+            tasks = [{"q": str(x["q"]), "a": str(x["a"]), "topic": t} for x, t in zip(raw, picked)]
+        except (TypeError, KeyError) as exc:
+            raise m.AIError("Вопросы получились неверными. Нажми ещё раз.") from exc
+        if len(tasks) != DIAG_SIZE:
+            raise m.AIError("Вопросы получились неполными. Нажми ещё раз.")
+        m.query("INSERT OR REPLACE INTO map_lessons VALUES (?,?,?)",
+                (user_id, "diag", json.dumps({"grade": grade, "subject": subject, "tasks": tasks}, ensure_ascii=False)))
+        return {"tasks": [t["q"] for t in tasks]}
+    row = m.query("SELECT body FROM map_lessons WHERE user_id=? AND lesson='diag'", (user_id,))
+    if not row:
+        raise m.AIError("Эта проверка уже закрыта, начни заново")
+    saved = json.loads(row[0][0])
+    results = await check_all(saved["tasks"], list(body["answers"]))
+    good, weak = [], []
+    for task, ok in zip(saved["tasks"], results):
+        if not ok and task["topic"] not in weak:
+            weak.append(task["topic"])
+    good = [t for t in dict.fromkeys(x["topic"] for x in saved["tasks"]) if t not in weak]
+    m.query("DELETE FROM map_lessons WHERE user_id=? AND lesson='diag'", (user_id,))
+    m.query("UPDATE players SET diag=1 WHERE user_id=?", (user_id,))
+    return {"grade": saved["grade"], "subject": saved["subject"], "good": good, "weak": weak}
