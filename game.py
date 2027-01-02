@@ -738,10 +738,13 @@ async def diag(user_id, body):
     saved = json.loads(row[0][0])
     results = await check_all(saved["tasks"], list(body["answers"]))
     good, weak = [], []
+    answers = list(body["answers"])
+    wrong = [{"topic": t["topic"], "q": t["q"], "right": t["a"], "mine": str(answers[n] if n < len(answers) else "").strip()[:200]}
+             for n, (t, ok) in enumerate(zip(saved["tasks"], results)) if not ok]
     for task, ok in zip(saved["tasks"], results):
         if not ok and task["topic"] not in weak:
             weak.append(task["topic"])
     good = [t for t in dict.fromkeys(x["topic"] for x in saved["tasks"]) if t not in weak]
     m.query("DELETE FROM map_lessons WHERE user_id=? AND lesson='diag'", (user_id,))
     m.query("UPDATE players SET diag=1 WHERE user_id=?", (user_id,))
-    return {"grade": saved["grade"], "subject": saved["subject"], "good": good, "weak": weak}
+    return {"grade": saved["grade"], "subject": saved["subject"], "good": good, "weak": weak, "mistakes": wrong}

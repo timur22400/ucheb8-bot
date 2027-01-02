@@ -1,5 +1,5 @@
 """Парный режим: общий холст и дуэль на скорость. Комнаты живут в памяти сервера."""
-import random, secrets, time
+import random, re, secrets, time
 
 ROOMS: dict = {}
 CURRENT: dict = {}  # в какой комнате ученик сейчас
@@ -124,14 +124,19 @@ def handle(user_id, body, name="Ты"):
             return duel["tasks"][n]
 
         if running and "answer" in body:
-            answer = str(body["answer"]).strip().replace("−", "-")
-            out["right"] = answer == str(task(duel["pos"][user_id])[1])
-            if out["right"]:
-                duel["score"][user_id] += 1
-            duel["pos"][user_id] += 1
+            # принимаем «x = 3», «+5», пробелы и любые знаки минуса
+            answer = re.sub(r"[−–—]", "-", str(body["answer"]).lower().replace(" ", ""))
+            answer = re.sub(r"^[xх]=", "", answer).rstrip(".").lstrip("+")
+            pos = duel["pos"][user_id]
+            if body.get("n", pos) == pos:  # повторная отправка старого примера не считается за следующий
+                right = str(task(pos)[1])
+                out["right"], out["was"] = answer == right, f"{task(pos)[0]} → {right}"
+                if out["right"]:
+                    duel["score"][user_id] += 1
+                duel["pos"][user_id] += 1
         out["duel"] = {
             "wait": max(0, duel["begin"] - now), "left": max(0, duel["end"] - max(now, duel["begin"])),
-            "task": task(duel["pos"][user_id])[0] if running else "",
+            "task": task(duel["pos"][user_id])[0] if running else "", "n": duel["pos"][user_id],
             "gain": duel.get("gain", 0) if duel.get("winner") == user_id else 0,
             "me": duel["score"].get(user_id, 0),
             "other": sum(v for u, v in duel["score"].items() if u != user_id),

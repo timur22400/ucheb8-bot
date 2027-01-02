@@ -26,7 +26,7 @@ _CUSTOM = os.getenv("CANVAS_WEBAPP_URL", "")
 BASE_URL = _CUSTOM.rsplit("/", 1)[0] if _CUSTOM and "example.com" not in _CUSTOM else f"https://{_DOMAIN}"
 DB_PATH = os.getenv("BOT_DB_PATH") or os.path.join(os.getenv("RAILWAY_VOLUME_MOUNT_PATH", ""), "ucheb8_tutor.db")
 os.environ["BOT_DB_PATH"] = DB_PATH
-VERSION = "v=9"
+VERSION = "v=10"
 
 import study_map  # noqa: E402  (после BOT_DB_PATH)
 import extras  # noqa: E402
@@ -85,6 +85,7 @@ CANVAS_HTML = """<!DOCTYPE html>
   post("web_app_setup_swipe_behavior", {allow_vertical_swipe: false});
   window.Telegram = {WebApp: {initData: data || "",
     confirmClose: function (on) { post("web_app_setup_closing_behavior", {need_confirmation: on}); },
+    fullscreen: function (on) { post(on ? "web_app_request_fullscreen" : "web_app_exit_fullscreen"); },
     ready: function () { post("web_app_ready"); }, expand: function () { post("web_app_expand"); }}};
 })();
 </script>
@@ -129,6 +130,9 @@ CANVAS_HTML = """<!DOCTYPE html>
     <button id="tool-ruler">📏 Линейка</button>
     <button id="tool-compass">⭕ Циркуль</button>
     <button id="tool-eraser">🧽 Ластик</button>
+    <button id="btn-zoom-out">➖</button>
+    <button id="btn-zoom-in">➕</button>
+    <button id="btn-full">⛶ Во весь экран</button>
     <button id="btn-undo">↩️ Назад</button>
     <button id="btn-clear">🗑️ Очистить</button>
     <button id="btn-send">✅ Отправить в бота</button>
@@ -166,7 +170,8 @@ CANVAS_HTML = """<!DOCTYPE html>
       render();
     }
     function drawGrid() {
-      const step = 28 * scale;
+      let step = 28 * scale;
+      while (step < 14) step *= 2;
       ctx.save();
       ctx.fillStyle = "#faf8f2";
       ctx.fillRect(0, 0, window.innerWidth, window.innerHeight);
@@ -180,6 +185,13 @@ CANVAS_HTML = """<!DOCTYPE html>
       ctx.stroke();
       ctx.restore();
     }
+    function zoom(factor, x, y) {
+      const next = Math.min(3.5, Math.max(0.12, scale * factor)), real = next / scale;
+      panX = x - (x - panX) * real;
+      panY = y - (y - panY) * real;
+      scale = next;
+      render();
+    }
     function toWorld(clientX, clientY) {
       return { x: (clientX - panX) / scale, y: (clientY - panY) / scale };
     }
@@ -187,12 +199,13 @@ CANVAS_HTML = """<!DOCTYPE html>
       ink.save();
       ink.lineCap = "round";
       ink.lineJoin = "round";
+      const z = scale / (s.z || 1);  // толщина растёт и уменьшается вместе с листом
       if (s.tool === "eraser") {
-        ink.globalCompositeOperation = "destination-out"; ink.strokeStyle = "#000"; ink.lineWidth = 36;
+        ink.globalCompositeOperation = "destination-out"; ink.strokeStyle = "#000"; ink.lineWidth = 36 * z;
       } else if (s.tool === "pencil") {
-        ink.strokeStyle = "rgba(55, 65, 81, 0.65)"; ink.lineWidth = 2;
+        ink.strokeStyle = "rgba(55, 65, 81, 0.65)"; ink.lineWidth = Math.max(.6, 2 * z);
       } else {
-        ink.strokeStyle = "#111827"; ink.lineWidth = 3;
+        ink.strokeStyle = "#111827"; ink.lineWidth = Math.max(.8, 3 * z);
       }
       if ((s.tool === "ruler") && s.points.length >= 2) {
         const a = s.points[0]; const b = s.points[s.points.length - 1];
@@ -242,7 +255,7 @@ CANVAS_HTML = """<!DOCTYPE html>
       if (!xs.length) { xs.push(0, 100); ys.push(0, 100); }
       const x = Math.min(...xs) - 24, y = Math.min(...ys) - 24;
       const w = Math.max(...xs) + 24 - x, h = Math.max(...ys) + 24 - y;
-      const k = Math.min(1.5, 1000 / Math.max(w, h));
+      const k = Math.min(1.5 / scale, 1400 / Math.max(w, h));
       const sheet = document.createElement("canvas"), pen = sheet.getContext("2d");
       sheet.width = Math.ceil(w * k); sheet.height = Math.ceil(h * k);
       pen.setTransform(k, 0, 0, k, -x * k, -y * k);
@@ -267,8 +280,18 @@ CANVAS_HTML = """<!DOCTYPE html>
     document.getElementById("tool-ruler").onclick = () => setTool("ruler");
     document.getElementById("tool-compass").onclick = () => setTool("compass");
     document.getElementById("tool-eraser").onclick = () => setTool("eraser");
+    document.getElementById("btn-zoom-out").onclick = () => zoom(1 / 1.4, innerWidth / 2, innerHeight / 2);
+    document.getElementById("btn-zoom-in").onclick = () => zoom(1.4, innerWidth / 2, innerHeight / 2);
+    let full = false;
+    document.getElementById("btn-full").onclick = (e) => {
+      full = !full;
+      window.Telegram.WebApp.fullscreen(full);
+      e.target.textContent = full ? "🗗 Обычный размер" : "⛶ Во весь экран";
+      document.getElementById("toolbar").style.top = full ? "64px" : "8px";
+      setTimeout(resize, 400);
+    };
     document.getElementById("btn-undo").onclick = () => { strokes.pop(); readyKey = ""; render(); };
-    document.getElementById("btn-clear").onclick = () => { strokes = []; readyKey = ""; render(); };
+    document.getElementById("btn-clear").onclick = () => { strokes = []; readyKey = ""; keep(); render(); };
     const PETS = {cat: "Мур! Отлично!", parrot: "Молодец! Мо-ло-дец!", hamster: "Ура, у тебя получилось!"};
     function face(state) {
       const kind = state.animal || state.pet, box = document.getElementById("panel-face");
@@ -303,9 +326,23 @@ CANVAS_HTML = """<!DOCTYPE html>
     const params = new URLSearchParams(location.search);
     const drawKey = "draw" + location.search;
     // рисунок по примеру сохраняется, пока ученик ходит посмотреть условие
-    function keep() { try { sessionStorage.setItem(drawKey, JSON.stringify(strokes)); } catch (e) {} }
+    function keep() { try { sessionStorage.setItem(drawKey, JSON.stringify(strokes)); localStorage.setItem(drawKey, JSON.stringify({strokes, scale, panX, panY, at: Date.now()})); } catch (e) {} }
+    // если телефон закрыл окно в фоне, рисунок вернётся при следующем открытии
+    function restore() {
+      try {
+        const saved = JSON.parse(localStorage.getItem(drawKey));
+        if (saved && Date.now() - saved.at < 6 * 3600 * 1000) ({strokes, scale, panX, panY} = saved);
+      } catch (e) {}
+    }
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) {
+        keep();
+        // освобождаем память, пока окно свёрнуто, чтобы система реже его выгружала
+        canvas.width = layer.width = ready.width = 0;
+      } else resize();
+    });
     function reopen(i) { try { sessionStorage.setItem("reopen", JSON.stringify({ step: +params.get("step"), i })); } catch (e) {} }
-    if (params.has("i")) { try { strokes = JSON.parse(sessionStorage.getItem(drawKey)) || []; } catch (e) {} }
+    restore();
     if (params.get("q")) {
       document.getElementById("hint").textContent = params.get("q");
       const back = document.createElement("button");
@@ -345,7 +382,7 @@ CANVAS_HTML = """<!DOCTYPE html>
         const j = await call("answer", body);
         const rewards = (j.gained ? " +" + j.gained + " опыта ⚡" : "") + (j.coins_gained ? " +1 монета 🪙" : "") + (j.level_coins ? " · новый уровень: +" + j.level_coins + " монет 🪙" : "");
         const next = j.correct && params.get("q") ? () => {
-          if (params.has("i")) { try { sessionStorage.removeItem(drawKey); } catch (e) {} reopen(null); }
+          if (params.has("i")) { try { sessionStorage.removeItem(drawKey); localStorage.removeItem(drawKey); } catch (e) {} strokes = []; reopen(null); }
           location.href = "study_app.html" + location.hash;
         } : null;
         if (j.state && params.has("i")) {
@@ -368,7 +405,7 @@ CANVAS_HTML = """<!DOCTYPE html>
       try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
       activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
       if (activePointers.size === 1) {
-        currentStroke = { tool, points: [toWorld(e.clientX, e.clientY)] };
+        currentStroke = { tool, z: scale, points: [toWorld(e.clientX, e.clientY)] };
       } else {
         currentStroke = null;
         const pts = Array.from(activePointers.values());
@@ -389,9 +426,7 @@ CANVAS_HTML = """<!DOCTYPE html>
         const center = { x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 };
         if (lastPinchDist && dist > 0) {
           const factor = Math.min(3.5, Math.max(0.5, dist / lastPinchDist));
-          panX = center.x - (center.x - panX) * factor;
-          panY = center.y - (center.y - panY) * factor;
-          scale = Math.min(3.5, Math.max(0.5, scale * factor));
+          zoom(factor, center.x, center.y);
         }
         if (lastPinchCenter) {
           panX += center.x - lastPinchCenter.x;
@@ -889,12 +924,14 @@ async def main() -> None:
     reminder_task = asyncio.create_task(reminder_loop(bot))
     refresh_task = asyncio.create_task(refresh_keyboards(bot))
     gone_task = asyncio.create_task(check_gone(bot))
+    prefill_task = asyncio.create_task(study_map.prefill_loop())
     try:
         await dp.start_polling(bot)
     finally:
         reminder_task.cancel()
         refresh_task.cancel()
         gone_task.cancel()
+        prefill_task.cancel()
         await bot.session.close()
         await runner.cleanup()
 

@@ -127,6 +127,10 @@ const MENTORS = {musk:"Илон Маск", hawking:"Стивен Хокинг", 
 const $ = s => document.querySelector(s);
 let S, pick = location.hash.includes("tgWebAppData") && !sessionStorage.getItem("back") ? null : JSON.parse(sessionStorage.getItem("pick") || "null");
 sessionStorage.removeItem("back");
+try {  // телефон мог выгрузить свёрнутое окно: недавнюю тему открываем снова
+  const last = JSON.parse(localStorage.getItem("last"));
+  if (!pick && last && Date.now() - last.at < 30 * 60 * 1000) pick = last.pick;
+} catch (e) {}
 
 function el(tag, text, cls, click) {
   const e = document.createElement(tag);
@@ -244,8 +248,7 @@ function home() {
   more.append(el("h3","Все разделы"), el("button","✏️ Холст","", go("canvas_app.html")), el("button","👥 Общий холст","", go("room.html?mode=pair")),
     el("button","⚔️ Дуэль","", go("room.html?mode=duel")), el("button","🎲 Найти соперника","", go("room.html?mode=duel&find=1")));
   const check = el("div","","hello list");
-  check.append(el("h3","Проверка"), el("button","📸 Проверить моё решение по фото","", choosePhoto),
-    el("button","🧭 Что мне подтянуть? (2–3 минуты)","", diagStart));
+  check.append(el("h3","Проверка знаний"), el("button","🧭 Что мне подтянуть? (2–3 минуты)","", diagStart));
   $("#path").replaceChildren(hello, next, check, more);
 }
 function petSrc(kind, stage) {
@@ -349,29 +352,6 @@ function roadPiece(from, to, parts, done) {
   }
   return svg;
 }
-// фото решения: уменьшаем в телефоне и отправляем на проверку
-function choosePhoto() {
-  const input = el("input");
-  input.type = "file"; input.accept = "image/*"; input.style.width = "100%";
-  const out = el("p"); out.id = "text";
-  input.onchange = async () => {
-    const file = input.files[0];
-    if (!file) return;
-    out.textContent = "Проверяю решение…"; input.disabled = true;
-    try {
-      const url = URL.createObjectURL(file), img = new Image();
-      await new Promise((ok, bad) => { img.onload = ok; img.onerror = () => bad(new Error("Не получилось открыть фото")); img.src = url; });
-      const k = Math.min(1, 1600 / Math.max(img.width, img.height)), c = document.createElement("canvas");
-      c.width = img.width * k; c.height = img.height * k; c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
-      URL.revokeObjectURL(url);
-      const r = await api("check_photo", {image: c.toDataURL("image/jpeg", .85)});
-      out.textContent = r.kind === "task" ? "На фото только задание. Напиши решение и сфотографируй ещё раз, или пришли фото в чат с ботом: там помогу решить по шагам." : r.text;
-      if (r.correct) confetti(50);
-    } catch (e) { out.textContent = e.message; }
-    input.disabled = false; input.value = "";
-  };
-  sheet("📸 Проверить решение", el("p","Сфотографируй своё решение так, чтобы было хорошо видно."), input, out);
-}
 // быстрая проверка: что получается, а что подтянуть (без оценки)
 function diagStart() {
   const skip = el("button","Пропустить","", () => { $("#sheet").hidden = true; S.diag = true; api("diag", {action:"skip"}).catch(() => {}); });
@@ -404,8 +384,18 @@ async function diagResult(answers) {
     S.diag = true;
     const lines = (title, items) => items.length ? [el("h4", title), ...items.map(t => el("p", t))] : [];
     const go = topic => { pick = {grade:r.grade, subject:r.subject, topic}; sessionStorage.setItem("pick", JSON.stringify(pick)); $("#sheet").hidden = true; render(); };
-    sheet("Вот что получилось", ...lines("✅ Вот что получается", r.good), ...lines("💪 А вот что стоит подтянуть", r.weak),
-      ...(r.weak.length ? [el("button", `▶️ Начать с темы «${r.weak[0]}»`, "on", () => go(r.weak[0]))] : [el("p","Всё получилось, так держать! 🎉")]));
+    const showMistakes = () => {
+      sheet("Твои ошибки", ...r.mistakes.map(x => {
+        const d = el("div","","card");
+        d.append(el("h4", x.topic), el("p", x.q), el("p", "Твой ответ: " + (x.mine || "пропущено")), el("p", "Правильный ответ: " + x.right));
+        return d;
+      }));
+      addBack("⬅️ К результату", showResult);
+    };
+    const showResult = () => sheet("Вот что получилось", ...lines("✅ Вот что получается", r.good), ...lines("💪 А вот что стоит подтянуть", r.weak),
+      ...(r.weak.length ? [el("button", `▶️ Начать с темы «${r.weak[0]}»`, "on", () => go(r.weak[0]))] : [el("p","Всё получилось, так держать! 🎉")]),
+      ...(r.mistakes.length ? [" ", el("button","🔍 Посмотреть ошибки","", showMistakes)] : []));
+    showResult();
   } catch (e) { sheet("Не получилось", el("p", e.message), el("button","Ещё раз","on", () => diagResult(answers))); }
 }
 async function openTest() {
@@ -479,10 +469,13 @@ async function meow(kg) {
   if (!audio) return;
   try {
     meowSound = meowSound || fetch("meow").then(r => r.arrayBuffer()).then(b => new Promise((ok, bad) => audio.decodeAudioData(b, ok, bad)));
-    const source = audio.createBufferSource();
+    const source = audio.createBufferSource(), bass = audio.createBiquadFilter(), soft = audio.createBiquadFilter(), limit = audio.createDynamicsCompressor();
     source.buffer = await meowSound;
-    source.playbackRate.value = Math.max(.9, 1 / (1 + kg / 800));
-    source.connect(audio.destination); source.start();
+    // каждый килограмм: голос ниже, низких частот больше, а звонких меньше
+    source.playbackRate.value = Math.max(.45, 1 / (1 + kg * .012));
+    bass.type = "lowshelf"; bass.frequency.value = 600; bass.gain.value = Math.min(20, kg * .35);
+    soft.type = "lowpass"; soft.frequency.value = Math.max(1200, 9000 / (1 + kg * .04));
+    source.connect(bass).connect(soft).connect(limit).connect(audio.destination); source.start();
   } catch (e) { meowSound = null; }
 }
 function askName(then) {
@@ -772,7 +765,10 @@ function midnight() {
   setTimeout(() => { refresh(); midnight(); }, next - Date.now());
 }
 midnight();
-document.addEventListener("visibilitychange", () => { if (!document.hidden && S) refresh(); });
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) { try { localStorage.setItem("last", JSON.stringify({pick, at: Date.now()})); } catch (e) {} }
+  else if (S) refresh();
+});
 function menu() {
   const bar = el("div"); bar.id = "xp";
   const fill = el("i"); fill.style.width = (S.need ? 100 * S.into / S.need : 100) + "%"; bar.append(fill);

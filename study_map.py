@@ -1,5 +1,5 @@
 """Карта уроков (как в Duolingo): классы, предметы, темы, опыт и проверка ответов."""
-import asyncio, hashlib, hmac, json, os, re, sqlite3, time, traceback
+import asyncio, hashlib, hmac, json, os, random, re, sqlite3, time, traceback
 from fractions import Fraction
 from pathlib import Path
 from urllib.parse import parse_qsl
@@ -254,6 +254,36 @@ async def get_lesson(user_id, body, ahead=False):
 
 
 WORD_SUBJECTS = ("Русский язык", "Английский язык", "Литература", "Литературное чтение")
+# чтобы младшим не доставался материал следующего класса
+MATH_LIMITS = {"1": "числа до 20, только сложение и вычитание",
+               "2": "числа до 100; сложение и вычитание; умножение и деление только простые (на 2 и 3, если тема не шире); "
+                    "без деления с остатком, дробей, площади и трёхзначных чисел",
+               "3": "числа до 1000; таблица умножения, порядок действий, деление с остатком; без многозначных чисел, дробей-действий и скоростей",
+               "4": "многозначные числа, скорость, площадь, простые доли; без отрицательных чисел и уравнений старших классов"}
+KINDS = ("вычислить или применить правило напрямую", "текстовая задача из жизни", "найти неизвестное или пропущенное",
+         "сравнить или выбрать верный вариант", "найти и исправить ошибку в готовом примере", "обратная задача: по результату найти исходное")
+
+
+def shape(q):
+    """Одинаковые задания, отличающиеся только числами, считаются повтором (для длинных условий)."""
+    text = re.sub(r"\d+(?:\.\d+)?", "#", normalize(q))
+    return text if len(text) > 40 else normalize(q)
+
+
+async def wrong_tasks(grade, subject, tasks):
+    """Номера заданий, где ответ неверный или условие плохое: нейросеть решает их заново."""
+    listing = json.dumps([{"n": n, "q": t["q"], "answer": t["a"]} for n, t in enumerate(tasks)], ensure_ascii=False)
+    try:
+        res = await gemini(
+            f"Ты строгий проверяющий. {grade} класс, предмет «{subject}». Задания с ответами: {listing}\n"
+            "Реши каждое задание сам, не доверяя готовому ответу. Отметь номера, где: ответ неверный, ответов может быть несколько, "
+            "в условии не хватает данных, есть ошибка, или это материал не этого класса. "
+            'Верни только JSON {"bad": [номера]}.', as_json=True, temperature=0, smart=True)
+        return {int(n) for n in res["bad"]}
+    except (AIError, TypeError, KeyError, ValueError):
+        return set()  # проверка не ответила: не оставляем ученика без заданий
+
+
 
 
 async def load_lesson(user_id, owner, grade, subject, topic, step, key):
@@ -263,9 +293,9 @@ async def load_lesson(user_id, owner, grade, subject, topic, step, key):
     old = json.loads(row[0][0]) if row and step else {}
     stale = bool(old) and ((step >= 4 and old.get("lvl", 0) < 2) or (
         old.get("lvl", 0) < 3 and not all(pictures_ok(t["q"], t.get("svg", "")) for t in old.get("tasks", []))))
-    if old and old.get("lvl", 0) < 4:  # старые наборы с повторами или по языкам составляем заново
+    if old and old.get("lvl", 0) < 5:  # старые наборы с повторами или по языкам составляем заново
         asked = [normalize(t["q"]) for t in old.get("tasks", [])]
-        stale = stale or subject in WORD_SUBJECTS or len(set(asked)) < len(asked)
+        stale = True  # старые наборы составлены без проверки ответов
     if row and not step and json.loads(row[0][0]).get("v") != 3:
         stale = True  # старые объяснения, где не все формулы, составляем заново
     if row and not stale:
@@ -311,8 +341,12 @@ async def load_lesson(user_id, owner, grade, subject, topic, step, key):
                  + json.dumps(used[-25:], ensure_ascii=False) + " ") if used else ""
         words = ("Задания только по самому предмету (буквы, слова, правила, перевод, смысл). Никакой арифметики: "
                  "не считай номера букв и не складывай и не вычитай их. ") if subject in WORD_SUBJECTS else ""
-        found = []
-        for _ in range(2):  # если пришли повторы и заданий не хватило, просим ещё раз
+        if subject == "Математика" and grade in MATH_LIMITS:
+            words += f"Строго рамки {grade} класса: {MATH_LIMITS[grade]}. "
+        words += ("Все задания должны быть РАЗНОГО вида, например: " + "; ".join(random.sample(KINDS, 4)) +
+                  ". Не начинай их одинаково, бери разные сюжеты и имена. ")
+        found, bad = [], set()
+        for _ in range(3):  # если пришли повторы и заданий не хватило, просим ещё раз
             raw = await gemini(
                 f"{who} {words}{avoid}Составь ровно {count} разных заданий уровня {step} из 6 ({STEP_NAMES[step - 1]}): {STEP_RULES[step - 1]}. "
                 "Только школьная программа этого класса: без олимпиадных приёмов, параметров и громоздких вычислений, "
@@ -326,7 +360,9 @@ async def load_lesson(user_id, owner, grade, subject, topic, step, key):
             try:
                 tasks = [{"q": str(x["q"]), "a": str(x["a"]), "hint": str(x.get("hint") or ""), "emoji": str(x.get("emoji", "")),
                           "svg": str(x.get("svg", ""))} for x in raw]
-                found = list({normalize(t["q"]): t for t in found + tasks}.values())[:count]  # одинаковые убираем
+                wrong = await wrong_tasks(grade, subject, tasks)
+                bad |= {shape(tasks[n]["q"]) for n in wrong if 0 <= n < len(tasks)}
+                found = list({shape(t["q"]): t for t in found + tasks if shape(t["q"]) not in bad}.values())[:count]
                 for t in found:  # чертёж без нужных букв только путает
                     if not pictures_ok(t["q"], t["svg"]):
                         t["svg"] = ""
@@ -337,7 +373,7 @@ async def load_lesson(user_id, owner, grade, subject, topic, step, key):
         else:
             raise AIError("Нейросеть прислала не все задания. Нажми ещё раз.")
         tasks = found
-        lesson = {"tasks": tasks, "lvl": 4}
+        lesson = {"tasks": tasks, "lvl": 5}
     # в общем уроке остаётся первый сохранённый, чтобы ответы сверялись с теми же заданиями
     conflict = "REPLACE" if owner == user_id or stale else "IGNORE"
     query(f"INSERT OR {conflict} INTO map_lessons VALUES (?,?,?)", (owner, key, json.dumps(lesson, ensure_ascii=False)))
@@ -477,7 +513,72 @@ async def get_notes(user_id, grade, subject, topic):
 
 
 BACKGROUND = set()
-PHOTOS = {}
+ACTIVE = [0.0]  # когда ученики пользовались приложением в последний раз
+PREFILL_DAILY = int(os.getenv("PREFILL_DAILY", "150"))  # не больше заготовок в сутки, чтобы не съесть лимит
+PREFILL_PAUSE, PREFILL_IDLE = 40, 180
+
+
+def prefill_plan():
+    """Что заготовить: сначала темы, которые ученики открывали, потом весь каталог с 5 класса."""
+    game.init()
+    seen = []
+    for (row,) in query("SELECT last_lesson FROM players WHERE IFNULL(last_lesson,'')<>''"):
+        seen += [tuple(x) for x in json.loads(row)]
+    seen = [x for x in dict.fromkeys(seen) if x[2] in CATALOG.get(x[0], {}).get(x[1], ())]
+    every = [(g, s, t) for g in sorted(CATALOG, key=lambda g: (int(g) < 5, int(g))) for s in CATALOG[g] for t in CATALOG[g][s]]
+    return list(dict.fromkeys(seen + every))
+
+
+def prefill_next():
+    have = {(r[0], r[1]) for r in query("SELECT user_id, lesson FROM map_lessons WHERE user_id<=0")}
+    plan = prefill_plan()
+    # сначала по одному набору на каждую тему, потом остальные варианты
+    for variant in range(1, VARIANTS + 1):
+        for grade, subject, topic in plan:
+            for step in range(0 if variant == 1 else 1, len(STEPS) + 1):
+                owner, key = (0 if step == 0 else -variant), f"{grade}|{subject}|{topic}|{step}"
+                if (owner, key) not in have:
+                    return owner, grade, subject, topic, step, key
+    return None
+
+
+def prepared():
+    total = sum(len(t) for g in CATALOG.values() for t in g.values()) * (1 + VARIANTS * len(STEPS))
+    done = query("SELECT COUNT(*) FROM map_lessons WHERE user_id<=0 AND lesson GLOB '*|*|*|[0-6]'")[0][0]
+    return done, total
+
+
+async def prefill_once():
+    job = prefill_next()
+    if not job:
+        return False
+    owner, grade, subject, topic, step, key = job
+    async with LOCKS.setdefault((owner, key), asyncio.Lock()):
+        await load_lesson(owner, owner, grade, subject, topic, step, key)
+    return True
+
+
+async def prefill_loop():
+    """Потихоньку заготавливает уроки, пока никто не занимается: потом они открываются без нейросети."""
+    day, made = "", 0
+    while True:
+        pause = PREFILL_PAUSE
+        try:
+            today = time.strftime("%Y-%m-%d")
+            if today != day:
+                day, made = today, 0
+            resting = any(until > time.monotonic() for until in COOLING.values())
+            if PERSISTENT and os.getenv("GEMINI_API_KEY") and made < PREFILL_DAILY and not resting \
+                    and time.monotonic() - ACTIVE[0] > PREFILL_IDLE:
+                made += 1
+                if not await prefill_once():
+                    pause = 3600
+        except AIError:
+            pause = 1800  # скорее всего кончился лимит: ждём
+        except Exception:
+            traceback.print_exc()
+            pause = 600
+        await asyncio.sleep(pause)
 
 
 def custom_meow():
@@ -497,6 +598,8 @@ def setup_routes(app: web.Application, bot_token: str, free_task, send_message=N
                     return web.json_response({"error": "Открой это окно кнопкой из чата с ботом (/start)"}, status=401)
                 if too_fast(user_id, body):  # отсекаем до обращения к базе, чтобы не тормозить остальных
                     return web.json_response({"error": "Не так быстро 🙂"}, status=429)
+                if "since" not in body:
+                    ACTIVE[0] = time.monotonic()
                 game.set_tz(user_id, body.get("tz"), name_from_init_data(body.get("initData", "")))
                 return web.json_response(await handler(user_id, body))
             except AIError as exc:
@@ -659,16 +762,6 @@ def setup_routes(app: web.Application, bot_token: str, free_task, send_message=N
             task_ref.add_done_callback(BACKGROUND.discard)
         return result
 
-    async def check_photo(user_id, body):
-        image = str(body["image"]).split(",")[-1]
-        if not 100 < len(image) < 5_000_000:
-            raise AIError("Фото не подошло, выбери другое")
-        now = time.monotonic()
-        if now - PHOTOS.get(user_id, -10) < 10:
-            raise AIError("Подожди 10 секунд перед следующим фото")
-        PHOTOS[user_id] = now
-        return await extras.check_photo(image)
-
     async def sound(request):
         custom = custom_meow()
         if os.path.exists(custom):
@@ -729,7 +822,7 @@ def setup_routes(app: web.Application, bot_token: str, free_task, send_message=N
                           ("pet", pet), ("clan", clan), ("background", background),
                           ("transfer", transfer), ("pet_seen", pet_seen),
                           ("nick", nick), ("enter", enter), ("surprise", surprise),
-                          ("refill", refill), ("admin", manage), ("diag", game.diag), ("check_photo", check_photo)):
+                          ("refill", refill), ("admin", manage), ("diag", game.diag)):
         app.router.add_post(f"/api/{name}", api(handler))
 
     async def picture(request):

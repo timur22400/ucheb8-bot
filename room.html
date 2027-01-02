@@ -17,11 +17,12 @@ h2{margin:6px}
 [hidden]{display:none!important}
 </style></head><body>
 <div id="top">
-  <button id="home">⬅️ Домой</button>
+  <button id="home">⬅️ Домой</button> <button id="full">⛶ Во весь экран</button>
   <div id="who">Подключаюсь…</div>
   <div id="invite" hidden><input id="link" readonly style="width:70%"> <button id="copy">Скопировать</button></div>
   <div id="duel" hidden><h2 id="score"></h2><h2 id="task"></h2>
     <form id="form"><input id="ans" inputmode="text" autocomplete="off" placeholder="Ответ"> <button class="on">OK</button></form>
+    <div id="mark"></div>
     <button id="start" class="on">⚔️ Начать дуэль</button>
     <div id="rating"></div></div>
   <button id="again" class="on" hidden>🎲 Найти другого</button>
@@ -32,7 +33,7 @@ h2{margin:6px}
 const tg = window.Telegram.WebApp; tg.ready(); tg.expand(); tg.confirmClose(true);
 const q = new URLSearchParams(location.search), isDuel = q.get("mode") === "duel", isFind = q.has("find");
 const $ = s => document.querySelector(s), board = $("#board"), ctx = board.getContext("2d");
-let code = q.get("room") || "", strokes = [], outbox = [], current = null, eraser = false, since = 0, epoch = 0, busy = false, pending = {};
+let code = q.get("room") || "", strokes = [], outbox = [], current = null, eraser = false, since = 0, epoch = 0, busy = false, pending = {}, again = false;
 $("#duel").hidden = !isDuel;
 // общие координаты: ширина листа всегда 1000 единиц, чтобы у обоих совпадало
 function resize() { board.width = board.clientWidth; board.height = board.clientHeight; draw(); }
@@ -51,8 +52,8 @@ board.onpointerdown = e => { board.setPointerCapture(e.pointerId); current = {er
 board.onpointermove = e => { if (!current) return; const p = point(e); current.points.push(p); line({eraser: current.eraser, points: current.points.slice(-2)}); };
 board.onpointerup = board.onpointercancel = () => { if (current) { if (isDuel) strokes.push(current); else outbox.push(current); } current = null; };
 async function sync() {
-  if (busy) return;
-  busy = true;
+  if (busy) { again = true; return; }
+  busy = true; again = false;
   const send = outbox.slice(0, 20), extra = pending; pending = {};
   try {
     const r = await fetch("api/room", {method:"POST", headers:{"Content-Type":"application/json"}, signal: AbortSignal.timeout ? AbortSignal.timeout(15000) : undefined,
@@ -75,6 +76,7 @@ async function sync() {
     if (isDuel) showDuel(j);
   } catch (e) { $("#who").textContent = e.message || "Нет связи"; }
   busy = false;
+  if (again) sync();
 }
 async function showTop() {
   try {
@@ -88,7 +90,7 @@ async function showTop() {
       ...t.top.map((p, i) => row(`${i + 1}. ${p.nick}`, p.elo, p.me ? "me" : "")));
   } catch (e) {}
 }
-let wasRunning = false;
+let wasRunning = false, taskNo = 0;
 if (isDuel) showTop();
 function showDuel(j) {
   const d = j.duel, running = d && d.task;
@@ -96,6 +98,9 @@ function showDuel(j) {
   if (wasRunning && d && !d.left) showTop();
   wasRunning = !!(d && d.left > 0);
   $("#form").hidden = !running;
+  if (d) taskNo = d.n;
+  if ("right" in j) $("#mark").textContent = j.right ? "✅ Засчитано" : "❌ Неверно: " + j.was;
+  if (!running) $("#mark").textContent = "";
   $("#start").hidden = !!(d && d.left > 0) || j.players.length < 2;
   const rival = j.rival || "Соперник";
   $("#score").textContent = d ? `Ты ${d.me} : ${d.other} ${rival} · ⏱ ${Math.ceil(d.left)} с` : "Кто больше решит за минуту?";
@@ -105,13 +110,21 @@ function showDuel(j) {
   else if (d) text = d.me > d.other ? "🏆 Ты победил!" + (d.gain ? ` +${d.gain} эло` : "") : d.me < d.other ? rival + " победил. Реванш?" : "Ничья!";
   if ($("#task").textContent !== text) $("#task").textContent = text;
 }
-$("#form").onsubmit = e => { e.preventDefault(); if (!$("#ans").value) return; pending.answer = $("#ans").value; $("#ans").value = ""; strokes = []; draw(); sync(); };
+$("#form").onsubmit = e => { e.preventDefault(); if (!$("#ans").value) return; pending.answer = $("#ans").value; pending.n = taskNo; $("#ans").value = ""; strokes = []; draw(); sync(); };
 $("#start").onclick = () => { pending.start = true; sync(); };
 const tool = v => { eraser = v; $("#eraser").className = v ? "on" : ""; $("#pen").className = v ? "" : "on"; };
 $("#pen").onclick = () => tool(false); $("#eraser").onclick = () => tool(true);
 $("#clear").onclick = () => { strokes = []; outbox = []; if (!isDuel) pending.clear = true; draw(); };
 $("#copy").onclick = () => { $("#link").select(); try { navigator.clipboard.writeText($("#link").value); } catch (e) { document.execCommand("copy"); } $("#copy").textContent = "Готово ✓"; };
 window.onresize = resize; resize();
+let full = false;
+$("#full").onclick = () => {
+  full = !full;
+  tg.fullscreen(full);
+  $("#full").textContent = full ? "🗗 Обычный размер" : "⛶ Во весь экран";
+  $("#top").style.paddingTop = full ? "64px" : "8px";
+  setTimeout(resize, 400);
+};
 $("#home").onclick = () => { location.href = "study_app.html" + location.hash; };
 $("#again").onclick = () => { code = ""; strokes = []; since = 0; sync(); };
 // без имени играть нельзя: выбираем его на карте уроков и возвращаемся

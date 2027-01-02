@@ -25,6 +25,7 @@ input{min-width:0;flex:1}
 <div id="msg"></div>
 <div class="row"><button id="back" class="green">⬅️ К урокам</button><button id="me">👤 Я</button></div>
 <div id="card"></div>
+<div class="box"><div id="ready"></div></div>
 <div class="box"><h2>Ученики</h2>
   <div class="row"><input id="q" placeholder="Имя ученика"><button id="find" class="green">Найти</button></div>
   <div id="list" class="list"></div></div>
@@ -85,6 +86,7 @@ async function list() {
   try {
     const r = await api({action: "list", q: $("#q").value});
     myId = r.me;
+    $("#ready").textContent = `Заготовлено уроков впрок: ${r.prepared} из ${r.lessons}`;
     $("#list").replaceChildren(...r.players.map(p => el("button", `${p.name}${p.me ? " (ты)" : ""} · 🪙 ${p.coins}`, "", () => { act({action: "get", id: p.id}); scrollTo(0, 0); })));
   } catch (e) { $("#msg").textContent = e.message; }
 }

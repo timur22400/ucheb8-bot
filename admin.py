@@ -39,7 +39,8 @@ def handle(user_id, body):
         rows = m.query("SELECT user_id, IFNULL(nick, name), coins FROM players WHERE IFNULL(gone,0)=0 ORDER BY rowid DESC")
         players = [{"id": u, "name": n, "coins": c, "me": u == user_id} for u, n, c in rows
                    if not wanted or wanted in game.nick_key(n or "") or wanted == str(u)]
-        return {"players": players[:50], "total": len(rows), "me": user_id}
+        done, every = m.prepared()
+        return {"players": players[:50], "total": len(rows), "me": user_id, "prepared": done, "lessons": every}
     target = int(body["id"])
     if not m.query("SELECT 1 FROM players WHERE user_id=?", (target,)):
         raise m.AIError("Такого ученика нет")
